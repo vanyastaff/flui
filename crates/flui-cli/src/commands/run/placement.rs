@@ -78,6 +78,9 @@ pub(crate) struct Shapes {
     /// The bodies each source that parses declares, for the code a kept value runs (ADR-0394
     /// §4), by path.
     bodies: BTreeMap<PathBuf, super::kept_code::FileBodies>,
+    /// Full-text SHA-256 of each readable source, allowing unchanged files to reuse their parsed
+    /// shape, bodies and statics without running `syn::parse_file` again.
+    digests: BTreeMap<PathBuf, [u8; 32]>,
 }
 
 /// One source's shape, or that it does not parse or cannot be read.
@@ -91,23 +94,51 @@ enum SourceShape {
 }
 
 impl Shapes {
-    /// Adds the source at `path` with its `text`.
+    /// Adds the source at `path` with its `text`, parsing the file once for its shape, bodies and
+    /// statics.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, path: PathBuf, text: &str) {
-        let shape = FileShape::of(text).map_or_else(
-            || {
-                use sha2::Digest as _;
-                SourceShape::Unplaced(Some(sha2::Sha256::digest(text.as_bytes()).into()))
-            },
-            SourceShape::Parsed,
-        );
-        self.bodies
-            .insert(path.clone(), super::kept_code::FileBodies::of(text));
-        let statics = super::statics::declared(text);
+        self.insert_cached(path, text, None);
+    }
+
+    fn insert_cached(&mut self, path: PathBuf, text: &str, previous: Option<&Self>) {
+        use sha2::Digest as _;
+        let digest: [u8; 32] = sha2::Sha256::digest(text.as_bytes()).into();
+        if let Some(prev) = previous
+            && prev.digests.get(&path) == Some(&digest)
+            && let Some(shape) = prev.files.get(&path)
+        {
+            self.files.insert(path.clone(), shape.clone());
+            if let Some(bodies) = prev.bodies.get(&path) {
+                self.bodies.insert(path.clone(), bodies.clone());
+            }
+            if let Some(statics) = prev.statics.get(&path) {
+                self.statics.insert(path.clone(), statics.clone());
+            }
+            self.digests.insert(path, digest);
+            return;
+        }
+
+        let (shape, bodies, statics) = match syn::parse_file(text) {
+            Ok(file) => {
+                let bodies = super::kept_code::FileBodies::from_file(&file);
+                let statics = super::statics::declared_in_file(&file);
+                let shape = SourceShape::Parsed(FileShape::from_file(file));
+                (shape, bodies, statics)
+            }
+            Err(_) => (
+                SourceShape::Unplaced(Some(digest)),
+                super::kept_code::FileBodies::default(),
+                Vec::new(),
+            ),
+        };
+        self.bodies.insert(path.clone(), bodies);
         if statics.is_empty() {
             self.statics.remove(&path);
         } else {
             self.statics.insert(path.clone(), statics);
         }
+        self.digests.insert(path.clone(), digest);
         self.files.insert(path, shape);
     }
 
@@ -124,6 +155,16 @@ impl Shapes {
     /// canonical path. A symbolic link to a directory is not followed, so a
     /// cycle ends the walk; a source that cannot be read is unplaced.
     pub(crate) fn read(root: &Path) -> Self {
+        Self::read_with_previous(root, None)
+    }
+
+    /// As [`Self::read`], reusing parsed AST summaries from `previous` for every `.rs` file whose
+    /// bytes match its earlier digest.
+    pub(crate) fn read_incremental(root: &Path, previous: &Self) -> Self {
+        Self::read_with_previous(root, Some(previous))
+    }
+
+    fn read_with_previous(root: &Path, previous: Option<&Self>) -> Self {
         let mut shapes = Self::default();
         let mut pending = vec![root.to_path_buf()];
         while let Some(dir) = pending.pop() {
@@ -140,7 +181,7 @@ impl Shapes {
                 } else if path.extension().is_some_and(|ext| ext == "rs") {
                     let key = path.canonicalize().unwrap_or_else(|_| path.clone());
                     match std::fs::read_to_string(&path) {
-                        Ok(text) => shapes.insert(key, &text),
+                        Ok(text) => shapes.insert_cached(key, &text, previous),
                         Err(_) => {
                             shapes.files.insert(key, SourceShape::Unplaced(None));
                         }
@@ -192,6 +233,11 @@ impl Placer {
             held: Vec::new(),
             last: None,
         }
+    }
+
+    /// The shapes of the build staged last.
+    pub(crate) fn staged(&self) -> &Shapes {
+        &self.staged
     }
 
     /// Places the reloadable crate's sources, now `sources`, and the other
@@ -765,6 +811,45 @@ declare_items!(Counter);
             None,
         );
         assert_eq!(after.placement.tier, Tier::Reassemble);
+    }
+
+    /// Incremental source reading reuses parsed shapes, bodies and statics for unchanged files
+    /// while detecting immediate same-length edits, newly added files and deleted files.
+    #[test]
+    fn incremental_read_reuses_unchanged_sources_and_tracks_same_length_edits() {
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let root = temp.path().join("src");
+        std::fs::create_dir_all(&root).expect("the sources");
+        let lib = root.join("lib.rs");
+        let extra = root.join("extra.rs");
+        std::fs::write(
+            &lib,
+            "static CALLS: u32 = 0;\npub fn value() -> u32 { 1 }\n",
+        )
+        .expect("lib.rs");
+        std::fs::write(&extra, "pub struct Bag { pub items: u32 }\n").expect("extra.rs");
+
+        let initial = Shapes::read(&root);
+        assert_eq!(initial.statics().count(), 1);
+        let mut placer = Placer::new(initial);
+
+        // Same-length body edit (`1` -> `2`) in `lib.rs`, `extra.rs` untouched.
+        std::fs::write(
+            &lib,
+            "static CALLS: u32 = 0;\npub fn value() -> u32 { 2 }\n",
+        )
+        .expect("body edit");
+        let second = Shapes::read_incremental(&root, placer.staged());
+        assert_eq!(second.statics().count(), 1);
+        let placed = placer.place(second, &[], None);
+        assert_eq!(placed.placement.tier, Tier::Reassemble);
+        placer.stage(placed).expect("staged");
+
+        // Same-length shape edit (`items` -> `count`) in `extra.rs` forces `Tier::Restart`.
+        std::fs::write(&extra, "pub struct Bag { pub count: u32 }\n").expect("shape edit");
+        let third = Shapes::read_incremental(&root, placer.staged());
+        let placed = placer.place(third, &[], None);
+        assert_eq!(placed.placement.tier, Tier::Restart);
     }
 
     /// The walk keys each source by its canonical path, reads a linked

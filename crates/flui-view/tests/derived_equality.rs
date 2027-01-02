@@ -413,3 +413,101 @@ fn an_equal_view_offered_reaches_the_state_with_the_view_held_before() {
     tree.update(root, &view("a"), &mut owner.element_owner_mut());
     assert_eq!(*log.0.borrow(), ["update a -> a"]);
 }
+
+#[derive(Clone)]
+struct CountedEq {
+    value: &'static str,
+    comparisons: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl PartialEq for CountedEq {
+    fn eq(&self, other: &Self) -> bool {
+        self.comparisons.set(self.comparisons.get() + 1);
+        self.value == other.value
+    }
+}
+
+#[derive(Clone, StatelessView)]
+struct ComparableBeforeOpaque {
+    first: CountedEq,
+    second: std::rc::Rc<dyn Fn()>,
+}
+
+impl StatelessView for ComparableBeforeOpaque {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let _ = (&self.first.value, &self.second);
+        leaf()
+    }
+}
+
+/// An opaque field later in the struct declines `should_skip_rebuild` before running `PartialEq`
+/// on earlier fields.
+#[test]
+fn an_opaque_field_after_comparable_fields_skips_earlier_comparisons() {
+    let comparisons = std::rc::Rc::new(std::cell::Cell::new(0));
+    let action: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(|| {});
+    let held = ComparableBeforeOpaque {
+        first: CountedEq {
+            value: "same",
+            comparisons: std::rc::Rc::clone(&comparisons),
+        },
+        second: std::rc::Rc::clone(&action),
+    };
+    let offered = held.clone();
+    assert!(!offered.should_skip_rebuild(&held));
+    assert_eq!(comparisons.get(), 0);
+}
+
+struct CountedClone {
+    seed: u32,
+    clones: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl Clone for CountedClone {
+    fn clone(&self) -> Self {
+        self.clones.set(self.clones.get() + 1);
+        Self {
+            seed: self.seed,
+            clones: std::rc::Rc::clone(&self.clones),
+        }
+    }
+}
+
+#[flui_macros::component]
+fn SelectiveMountState(
+    initial: CountedClone,
+    unused_at_mount: CountedClone,
+    #[state(initial.seed)] kept: u32,
+) -> impl IntoView {
+    let _ = (initial.seed, unused_at_mount.seed, kept);
+    leaf()
+}
+
+/// Mounting a stateful `#[component]` clones only the parameters read by `#[state(..)]`
+/// initializers, leaving build-only parameters untouched in `create_state`.
+#[test]
+fn a_stateful_component_clones_only_parameters_its_states_read_at_mount() {
+    use flui_view::__runtime::{BuildOwner, ElementTree};
+
+    let initial_clones = std::rc::Rc::new(std::cell::Cell::new(0));
+    let unused_clones = std::rc::Rc::new(std::cell::Cell::new(0));
+    let view = SelectiveMountState {
+        initial: CountedClone {
+            seed: 7,
+            clones: std::rc::Rc::clone(&initial_clones),
+        },
+        unused_at_mount: CountedClone {
+            seed: 9,
+            clones: std::rc::Rc::clone(&unused_clones),
+        },
+    };
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(&view.boxed(), &mut owner.element_owner_mut());
+    owner.schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    // `initial` is cloned once in `create_state` and once in `build`; `unused_at_mount` is cloned
+    // only in `build` (0 times in `create_state`).
+    assert_eq!(initial_clones.get(), 2);
+    assert_eq!(unused_clones.get(), 1);
+}

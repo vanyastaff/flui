@@ -124,18 +124,93 @@ impl Difference {
     /// Whether `tolerance` lets the difference pass.
     #[must_use]
     pub fn within(&self, tolerance: &Tolerance) -> bool {
-        if self.differing <= tolerance.max_diff_pixels {
-            return true;
-        }
-        tolerance.max_diff_ratio.is_some_and(|ratio| {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "pixel counts of a surface are far below 2^53, where f64 stops being exact"
-            )]
-            let share = self.differing as f64 / self.compared.max(1) as f64;
-            share <= ratio
-        })
+        counts_within(self.differing, self.compared, tolerance)
     }
+}
+
+/// Whether `differing` out of `compared` pixels passes `tolerance`.
+pub(super) fn counts_within(differing: u64, compared: u64, tolerance: &Tolerance) -> bool {
+    if differing <= tolerance.max_diff_pixels {
+        return true;
+    }
+    tolerance.max_diff_ratio.is_some_and(|ratio| {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "pixel counts of a surface are far below 2^53, where f64 stops being exact"
+        )]
+        let share = differing as f64 / compared.max(1) as f64;
+        share <= ratio
+    })
+}
+
+/// Outcome of comparing a capture against a baseline image: the diff image is rendered only when
+/// `differing` exceeds `tolerance`.
+#[cfg(feature = "testing")]
+pub(super) struct BaselineDiff {
+    pub differing: u64,
+    pub compared: u64,
+    pub diff: Option<Image>,
+}
+
+/// Compares `actual` against `expected` for baseline verification, skipping diff-image allocation
+/// and per-pixel fading whenever the images pass `tolerance`.
+#[cfg(feature = "testing")]
+pub(super) fn compare_baseline(
+    expected: &Image,
+    actual: &Image,
+    tolerance: &Tolerance,
+) -> Result<BaselineDiff> {
+    tolerance.check()?;
+    if (expected.width(), expected.height()) != (actual.width(), actual.height()) {
+        return Err(Error::invalid_argument(format!(
+            "a {} x {} image compared with a {} x {} one",
+            expected.width(),
+            expected.height(),
+            actual.width(),
+            actual.height()
+        )));
+    }
+    let compared = u64::from(expected.width()) * u64::from(expected.height());
+    if expected.rgba() == actual.rgba() {
+        return Ok(BaselineDiff {
+            differing: 0,
+            compared,
+            diff: None,
+        });
+    }
+    let max_delta = MAX_YIQ_DELTA * tolerance.threshold * tolerance.threshold;
+    let mut differing = 0_u64;
+    for y in 0..expected.height() {
+        for x in 0..expected.width() {
+            let (Some(a), Some(b)) = (expected.pixel(x, y), actual.pixel(x, y)) else {
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            if color_delta(a, b).abs() > max_delta {
+                let excused = tolerance.ignore_antialiasing
+                    && (antialiased_at(expected, x, y, actual)
+                        || antialiased_at(actual, x, y, expected));
+                if !excused {
+                    differing += 1;
+                }
+            }
+        }
+    }
+    if counts_within(differing, compared, tolerance) {
+        return Ok(BaselineDiff {
+            differing,
+            compared,
+            diff: None,
+        });
+    }
+    let full = compare(expected, actual, tolerance)?;
+    Ok(BaselineDiff {
+        differing: full.differing,
+        compared: full.compared,
+        diff: Some(full.diff),
+    })
 }
 
 impl fmt::Display for Difference {

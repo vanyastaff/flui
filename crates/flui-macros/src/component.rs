@@ -497,7 +497,10 @@ fn emit(
         quote! { #name: #held }
     });
     let this = receiver();
-    let read_once = fields.iter().map(|field| field.bind(&this, true));
+    let read_once = fields
+        .iter()
+        .filter(|field| is_read_by(states, field))
+        .map(|field| field.bind(&this, true));
     let made = states.iter().map(|State { field, initial }| {
         let Field { name, held, .. } = field;
         quote! { let #name: #held = #initial; }

@@ -288,7 +288,7 @@ impl Baselines {
 
         let mut difference = None;
         let status = if self.run.bless {
-            if expected.as_ref() == Some(&actual) {
+            if expected.as_ref() == Some(actual.as_ref()) {
                 BaselineStatus::Unchanged
             } else {
                 write_png(&baseline, &actual)?;
@@ -297,7 +297,7 @@ impl Baselines {
                 }
             }
         } else {
-            match expected.map(|expected| masked(&expected, masks)) {
+            match expected {
                 None => BaselineStatus::Missing,
                 Some(expected)
                     if (expected.width(), expected.height())
@@ -308,17 +308,18 @@ impl Baselines {
                         actual: (actual.width(), actual.height()),
                     }
                 }
-                Some(expected) => {
-                    let found = metric::compare(&expected, &actual, tolerance)?;
-                    if found.within(tolerance) {
-                        BaselineStatus::Matched {
-                            differing: found.differing,
-                        }
-                    } else {
-                        difference = Some(codec::encode(&found.diff)?);
+                Some(mut expected) => {
+                    mask_in_place(&mut expected, masks);
+                    let found = metric::compare_baseline(&expected, &actual, tolerance)?;
+                    if let Some(diff) = found.diff {
+                        difference = Some(codec::encode(&diff)?);
                         BaselineStatus::Differs {
                             differing: found.differing,
                             compared: found.compared,
+                        }
+                    } else {
+                        BaselineStatus::Matched {
+                            differing: found.differing,
                         }
                     }
                 }
@@ -362,13 +363,22 @@ impl Baselines {
     }
 }
 
-/// `image` with each of `masks` painted [`MASK_COLOR`].
-fn masked(image: &Image, masks: &[DeviceRect]) -> Image {
+/// `image` with each of `masks` painted [`MASK_COLOR`], borrowed without cloning when `masks` is
+/// empty.
+fn masked<'a>(image: &'a Image, masks: &[DeviceRect]) -> std::borrow::Cow<'a, Image> {
+    if masks.is_empty() {
+        return std::borrow::Cow::Borrowed(image);
+    }
     let mut image = image.clone();
+    mask_in_place(&mut image, masks);
+    std::borrow::Cow::Owned(image)
+}
+
+/// Paints each of `masks` over `image` in place with [`MASK_COLOR`].
+fn mask_in_place(image: &mut Image, masks: &[DeviceRect]) {
     for mask in masks {
         image.fill(*mask, MASK_COLOR);
     }
-    image
 }
 
 /// Whether `name` is one safe path segment.

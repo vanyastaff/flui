@@ -67,19 +67,22 @@ pub(crate) struct FileBodies {
 }
 
 impl FileBodies {
-    /// The bodies `source` declares outside its test code; none when it does not parse.
-    pub(crate) fn of(source: &str) -> Self {
-        let Ok(file) = syn::parse_file(source) else {
-            return Self::default();
-        };
+    /// The bodies a parsed Rust `file` declares outside its test code.
+    pub(crate) fn from_file(file: &syn::File) -> Self {
         let mut collect = Collect {
             owner: None,
             bodies: Vec::new(),
         };
-        collect.visit_file(&file);
+        collect.visit_file(file);
         Self {
             bodies: collect.bodies,
         }
+    }
+
+    /// The bodies `source` declares outside its test code; none when it does not parse.
+    #[cfg(test)]
+    pub(crate) fn of(source: &str) -> Self {
+        syn::parse_file(source).map_or_else(|_| Self::default(), |file| Self::from_file(&file))
     }
 
     /// Each body with its place among the bodies of its label in this file, from 0.

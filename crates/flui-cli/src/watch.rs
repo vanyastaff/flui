@@ -219,9 +219,13 @@ impl SourceWatcher {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return true;
         };
+        let canonical_parent = std::cell::OnceCell::new();
         let mut siblings = self.files.iter().filter(|(directory, _)| {
             parent == directory
-                || std::fs::canonicalize(parent).is_ok_and(|parent| parent == *directory)
+                || canonical_parent
+                    .get_or_init(|| std::fs::canonicalize(parent).ok())
+                    .as_deref()
+                    == Some(directory.as_path())
         });
         match siblings.next() {
             None => true,
