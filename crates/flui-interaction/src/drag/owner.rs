@@ -229,7 +229,7 @@ impl std::fmt::Debug for DragStart {
 /// Retire hit-test entries' metadata payloads individually under `failure`.
 fn retire_path(path: &mut [HitTestEntry], failure: &mut ClosePanic) {
     for entry in path {
-        if let Some(metadata) = entry.metadata.take() {
+        if let Some(metadata) = entry.take_metadata() {
             failure.retire(metadata);
         }
     }

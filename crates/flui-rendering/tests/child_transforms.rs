@@ -344,7 +344,7 @@ impl Rig {
             .path()
             .iter()
             .map(|entry| {
-                let to_local = entry.transform.expect("an entry carries its transform");
+                let to_local = entry.transform().expect("an entry carries its transform");
                 let (x, y) = to_local
                     .unproject_to_plane(x, y)
                     .expect("the point meets the node's plane");

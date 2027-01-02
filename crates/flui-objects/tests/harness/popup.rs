@@ -451,7 +451,7 @@ fn met(run: &FrameRun, at: Point) -> Option<(RenderId, (f64, f64))> {
         .hit_test_with_popups(offset, PointerKind::Mouse, &mut result);
     assert_eq!(hit, !result.is_empty());
     let first = result.path().first()?;
-    let to_target = first.transform.expect("an entry has its transform");
+    let to_target = first.transform().expect("an entry has its transform");
     Some((first.target, to_target.transform_point(at.x, at.y)))
 }
 

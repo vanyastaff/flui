@@ -224,7 +224,7 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
     assert!(!claims(&hit_entry(left_half.clone()), 60.0), "outside it");
     let mut shifted = hit_entry(left_half.clone());
-    shifted.transform = Some(Matrix4::translation(-50.0, 0.0, 0.0));
+    shifted.set_transform(Some(Matrix4::translation(-50.0, 0.0, 0.0)));
     assert!(claims(&shifted, 60.0), "asked in the target's own space");
     assert!(
         !claims(&hit_entry(observing), 10.0),

@@ -212,7 +212,7 @@ pub(crate) fn receivers_on_path(
         };
         // A receiver whose plane the drag cannot reach (behind the camera,
         // edge-on) is not under it, as a pointer target would not be.
-        let Some(local) = localize(global, entry.transform.as_ref()) else {
+        let Some(local) = localize(global, entry.transform().as_ref()) else {
             continue;
         };
         found.push(ResolvedReceiver {
