@@ -1844,3 +1844,61 @@ fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_bu
         live_spill_size.height
     );
 }
+
+#[test]
+fn harness_grid_large_row_sweep_preserves_child_order_overlap_and_scales_across_mixed_flow() {
+    // Above `INLINE_CELLS` (`16`), an overlap placed on a higher row (`row = 50`, children `0`
+    // and `18`) must still be reported ahead of a lower-row overlap (`row = 2`, children `1`
+    // and `20`), because child `18` comes before child `20`.
+    let mut conflict_cells = Vec::new();
+    conflict_cells.push(leaf("c0", 10.0, 10.0).at(GridParentData::new().row(50).column(3)));
+    conflict_cells
+        .push(leaf("c1", 20.0, 10.0).at(GridParentData::new().row(2).column(0).column_span(2)));
+    for idx in 2..18_usize {
+        let label: &'static str = Box::leak(format!("ok_{idx}").into_boxed_str());
+        conflict_cells
+            .push(leaf(label, 10.0, 10.0).at(GridParentData::new().row(10 + idx).column(0)));
+    }
+    conflict_cells.push(leaf("c18", 10.0, 10.0).at(GridParentData::new().row(50).column(3)));
+    conflict_cells.push(leaf("c19", 10.0, 10.0).at(GridParentData::new().row(40).column(0)));
+    conflict_cells.push(leaf("c20", 10.0, 10.0).at(GridParentData::new().row(2).column(1)));
+
+    let columns = || RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 4]);
+    let refused = try_lay_out(columns(), conflict_cells, up_to(400.0, 2000.0));
+    assert!(
+        matches!(
+            refused,
+            Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first: 0,
+                second: 18,
+            })
+        ),
+        "child-order conflict precedence must hold past INLINE_CELLS: {refused:?}"
+    );
+
+    // Mixed 400-cell grid (10 columns x 40 rows): 200 explicit multi-row/single-row cells
+    // authored in reverse row order interleaved with 200 auto-flowed cells (including 2-row spans).
+    let ten_cols = RenderGrid::new().with_columns(vec![TrackSize::Fixed(10.0); 10]);
+    let mut mixed = Vec::new();
+    for r in (0..40_usize).rev().step_by(2) {
+        for c in (0..10_usize).step_by(2) {
+            let label: &'static str = Box::leak(format!("named_{r}_{c}").into_boxed_str());
+            mixed.push(
+                leaf(label, 10.0, 20.0).at(GridParentData::new().row(r).column(c).row_span(2)),
+            );
+        }
+    }
+    for i in 0..100_usize {
+        let label: &'static str = Box::leak(format!("flow_{i}").into_boxed_str());
+        if i % 2 == 0 {
+            mixed.push(leaf(label, 10.0, 20.0).at(GridParentData::new().row_span(2)));
+        } else {
+            mixed.push(leaf(label, 10.0, 10.0));
+        }
+    }
+    let run = lay_out(ten_cols, mixed, up_to(200.0, 2000.0));
+    let size = run.box_geometry(run.id("grid"));
+    assert_eq!(size.width, 100.0);
+    assert!(size.height >= 400.0);
+}
