@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use flui_foundation::MonotonicClock as _;
 use flui_interaction::{
     binding::GestureBinding,
     pointer::{HitTestEntry, HitTestResult, InteractionLane, RenderId},
@@ -169,6 +170,8 @@ fn assert_button_contacts(
                 1,
                 "another button does not create or finish a contact"
             );
+            // A frame after the edge owes nothing of a movement that came before it.
+            binding.flush_pending_moves_at(clock.now());
             assert_eq!(
                 &*observed.borrow(),
                 &[
@@ -208,7 +211,6 @@ fn assert_button_contacts(
                 )),
                 route,
             );
-            use flui_foundation::MonotonicClock as _;
             clock.advance(std::time::Duration::from_millis(40));
             let now = clock.now();
             binding.flush_pending_moves_at(now);
