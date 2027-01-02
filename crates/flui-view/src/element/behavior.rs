@@ -1350,8 +1350,10 @@ where
         // them, for `build_scope` to mount or match.
         let mut child_views = crate::view::ChildViews::none();
         if core.view().has_children() {
+            let expected = owner.expected_child_views;
+            let scratch = &mut *owner.child_views_scratch;
             core.view().visit_child_views(&mut |child_view| {
-                child_views.push_shared(child_view);
+                child_views.push_shared_with_scratch(child_view, scratch, expected);
             });
         }
 

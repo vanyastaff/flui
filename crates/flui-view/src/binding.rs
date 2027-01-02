@@ -364,6 +364,7 @@ impl WidgetsBinding {
             return false;
         };
         inner.build_owner.reclaim(level);
+        inner.element_tree.release_room();
         true
     }
 

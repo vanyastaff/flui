@@ -273,6 +273,8 @@ impl BuildOwner {
             build_profiles: &self.build_profiles,
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             kept_image: &mut self.kept_image,
+            child_views_scratch: &mut self.child_views_scratch,
+            expected_child_views: 0,
             build_recovered: None,
             reactive: &self.reactive,
             lifecycle_panic_handoff: &self.lifecycle_panic_handoff,

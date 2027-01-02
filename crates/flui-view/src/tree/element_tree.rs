@@ -69,8 +69,8 @@ pub struct ElementTree {
     reconcile_state: Rc<ReconcileState>,
     /// The buffers `remove_subtree` walks into, reused across removals.
     removal_scratch: RemovalScratch,
-    /// Reusable key-hash bucket index across non-reentrant child reconciliations (`None` until first use).
-    pub(crate) key_index_scratch: Option<crate::key::hash_index::KeyHashIndex>,
+    /// The buffers `reconcile_children_by_id` matches into, reused across reconciles.
+    reconcile_scratch: super::id_reconcile::ReconcileScratch,
 }
 
 #[derive(Debug, Default)]
@@ -112,8 +112,28 @@ impl ElementTree {
             dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
-            key_index_scratch: None,
+            reconcile_scratch: super::id_reconcile::ReconcileScratch::default(),
         })
+    }
+
+    /// The `GlobalKey` the element `id` is registered under. `None` without one, and for an element
+    /// that left the tree.
+    pub fn registered_global_key(&self, id: ElementId) -> Option<&dyn flui_foundation::ViewKey> {
+        self.nodes.global_key(self.resolve_index(id)?)
+    }
+
+    pub(super) fn take_reconcile_scratch(&mut self) -> super::id_reconcile::ReconcileScratch {
+        std::mem::take(&mut self.reconcile_scratch)
+    }
+
+    pub(super) fn put_reconcile_scratch(&mut self, scratch: super::id_reconcile::ReconcileScratch) {
+        self.reconcile_scratch = scratch;
+    }
+
+    /// Gives back retained scratch buffers under memory pressure.
+    pub(crate) fn release_room(&mut self) {
+        self.removal_scratch.release_room();
+        self.reconcile_scratch.release_room();
     }
 
     /// Create a new empty `ElementTree`.
@@ -158,12 +178,6 @@ impl ElementTree {
     #[inline]
     fn resolve_index(&self, id: ElementId) -> Option<usize> {
         self.nodes.resolve(id)
-    }
-
-    /// The `GlobalKey` the element `id` is registered under. `None` without one, and for an element
-    /// that left the tree.
-    pub fn registered_global_key(&self, id: ElementId) -> Option<&dyn flui_foundation::ViewKey> {
-        self.nodes.global_key(self.resolve_index(id)?)
     }
 
     /// Get the root element ID.

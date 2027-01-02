@@ -1442,3 +1442,207 @@ fn twenty_fields_of_one_model_are_one_edge_and_one_allocation() {
         "one element reading twenty fields holds one edge"
     );
 }
+
+/// A [`Leaf`] carrying a `ValueKey<u64>` so the reconciler indexes its slot by
+/// key hash.
+#[derive(Clone)]
+struct KeyedLeaf(flui_foundation::ValueKey<u64>);
+
+impl RenderView for KeyedLeaf {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderSizedBox::fixed(10.0, 0.0)
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for KeyedLeaf {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+
+    fn key(&self) -> Option<&dyn flui_foundation::ViewKey> {
+        Some(&self.0)
+    }
+}
+
+/// Visits one of two prebuilt lists of keyed children according to a signal,
+/// so a write to the signal measures the build and reconcile scratch alone.
+#[derive(Clone)]
+struct PrebuiltColumn {
+    lists: [Rc<[BoxedView]>; 2],
+    which: usize,
+}
+
+impl RenderView for PrebuiltColumn {
+    type Protocol = BoxProtocol;
+    type RenderObject = Mounted<RenderFlex>;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        Mounted::new(RenderFlex::column())
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        !self.lists[self.which].is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        self.lists[self.which].iter().for_each(visitor);
+    }
+}
+
+impl View for PrebuiltColumn {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+#[derive(Clone, StatefulView)]
+struct SwitchedKeyedHost {
+    lists: [Rc<[BoxedView]>; 2],
+    step: SharedSignal<u32>,
+}
+
+struct SwitchedKeyedHostState {
+    step: Signal<u32>,
+}
+
+impl StatefulView for SwitchedKeyedHost {
+    type State = SwitchedKeyedHostState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        SwitchedKeyedHostState {
+            step: self.step.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<SwitchedKeyedHost> for SwitchedKeyedHostState {
+    fn build(&self, view: &SwitchedKeyedHost, ctx: &dyn BuildContext) -> impl IntoView {
+        let which = (self.step.get(ctx) as usize) & 1;
+        PrebuiltColumn {
+            lists: view.lists.clone(),
+            which,
+        }
+    }
+}
+
+/// After one warm pass over more than eight keyed children, reconciling the
+/// keyed children again reuses both the child-view vector and the keyed
+/// reconciler's buffers without allocating on the heap, and critical memory
+/// pressure releases those scratch buffers cleanly.
+#[test]
+fn wide_keyed_reconcile_reuses_scratch_and_releases_on_reclaim() {
+    assert!(CountingAllocator::is_installed());
+    let forward: Rc<[BoxedView]> = (0_u64..32)
+        .map(|k| KeyedLeaf(flui_foundation::ValueKey::new(k)).boxed())
+        .collect::<Vec<_>>()
+        .into();
+    let same_order: Rc<[BoxedView]> = (0_u64..32)
+        .map(|k| KeyedLeaf(flui_foundation::ValueKey::new(k)).boxed())
+        .collect::<Vec<_>>()
+        .into();
+    let reversed: Rc<[BoxedView]> = (0_u64..32)
+        .rev()
+        .map(|k| KeyedLeaf(flui_foundation::ValueKey::new(k)).boxed())
+        .collect::<Vec<_>>()
+        .into();
+
+    let step = SharedSignal::new(0_u32);
+    let mut t = Tester::mount_unobserved(
+        SwitchedKeyedHost {
+            lists: [Rc::clone(&forward), same_order],
+            step: step.clone(),
+        },
+        TestWindow::default(),
+    );
+    // First rebuild warms `child_views_scratch` and `ReconcileScratch`.
+    step.set(1);
+    t.pump();
+
+    // Second rebuild over 32 keyed children allocates only the single `PrebuiltColumn`
+    // view `Rc` produced by `SwitchedKeyedHostState::build`; `ChildViews`,
+    // `ScratchBuf`, and `KeyHashIndex` allocate nothing.
+    let (same_order_heap, ()) = HeapCounts::during(|| {
+        step.set(2);
+        t.pump();
+    });
+    assert_eq!(
+        same_order_heap.allocations, 1,
+        "only the rebuilt parent view allocates; scratch and key index reuse room: {same_order_heap:?}"
+    );
+    assert_eq!(
+        same_order_heap.reallocations, 0,
+        "child view collection does not grow from scratch: {same_order_heap:?}"
+    );
+    t.finish();
+
+    // Full keyed reversal across 32 children also synchronizes and reorders the
+    // render parent's child list without allocating scratch vectors or hash sets
+    // once the frame arena has settled.
+    let reorder_step = SharedSignal::new(0_u32);
+    let mut t_reorder = Tester::mount_unobserved(
+        SwitchedKeyedHost {
+            lists: [Rc::clone(&forward), Rc::clone(&reversed)],
+            step: reorder_step.clone(),
+        },
+        TestWindow::default(),
+    );
+    reorder_step.set(1);
+    t_reorder.pump();
+    reorder_step.set(2);
+    t_reorder.pump();
+    let (reorder_heap, ()) = HeapCounts::during(|| {
+        reorder_step.set(3);
+        t_reorder.pump();
+    });
+    assert_eq!(
+        reorder_heap.allocations, 2,
+        "reversing 32 keyed children allocates only the rebuilt parent view and the republished scene BoundaryContent: {reorder_heap:?}"
+    );
+    assert_eq!(
+        reorder_heap.reallocations, 0,
+        "reordering 32 render children makes zero reallocations: {reorder_heap:?}"
+    );
+    t_reorder.finish();
+
+    // Reclaim under critical pressure frees the retained scratch buffers on
+    // both `BuildOwner` and `ElementTree`, and a subsequent keyed reorder
+    // still reconciles every keyed child.
+    let step2 = SharedSignal::new(0_u32);
+    let binding = flui_view::__runtime::WidgetsBinding::new();
+    binding
+        .attach_root_widget(&SwitchedKeyedHost {
+            lists: [forward, reversed],
+            step: step2.clone(),
+        })
+        .expect("fresh binding attaches root");
+    step2.set(1);
+    binding.draw_frame();
+    let live_before = HeapCounts::now().live_bytes;
+    binding.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    let live_after = HeapCounts::now().live_bytes;
+    assert!(
+        live_after < live_before,
+        "reclaim releases held scratch buffers ({live_before} -> {live_after})"
+    );
+    step2.set(2);
+    binding.draw_frame();
+}

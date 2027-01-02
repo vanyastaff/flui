@@ -36,7 +36,8 @@ mod settled_tracks;
 mod spilled;
 mod stretches;
 
-use child_blocks::{BlockLook, ChildBlocks};
+pub(in crate::pipeline) use child_blocks::BLOCK;
+use child_blocks::ChildBlocks;
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome, PaintVisit, SlotOutcome};
@@ -233,6 +234,9 @@ impl PipelineOwner {
         let mut scratch = self.paint_scratch.take().unwrap_or_default();
         scratch.dirty_ids.clear();
         scratch.patches.clear();
+        for (parent_id, slot) in self.scheduler.drain_unsettled_children() {
+            scratch.composer.reach.blocks.unsettle_slot(parent_id, slot);
+        }
         // Whether the walk finished, so the composer's `visited` holds which
         // queued nodes it reached — the residue scan's oracle. False when
         // there is no root to paint from, which correctly makes every queued
@@ -583,6 +587,11 @@ impl PipelineOwner {
                 .work
                 .reach
                 .forget_over(&self.render_tree, queued.id);
+            if let crate::pipeline::PaintKind::LayerUpdate(targets) = &queued.kind {
+                for &target in targets {
+                    composer.work.reach.forget_over(&self.render_tree, target);
+                }
+            }
             let mut parent = self
                 .boundary_records
                 .get(&queued.id)
@@ -955,12 +964,11 @@ impl PipelineOwner {
                 let index = next;
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
-                    && let Some(block) = blocks.starting_at(index, &slots)
-                    && let Some(report) = self.step_over(
+                    && let Some((block, report)) = self.step_over(
                         composer,
                         render_node,
                         blocks,
-                        block.clone(),
+                        index..slots.end,
                         origin,
                         reach.cull(),
                     )
@@ -1164,22 +1172,21 @@ impl PipelineOwner {
         reach.finish(read_anchor)
     }
 
-    /// Steps over the children of `parent` in the slots `block`, painted at `origin`, when the
-    /// clips open around them hide them all by the reaches kept of them, and answers what a look at
-    /// each would have learned of them together. The mark is the one each would have been taken
-    /// at: nothing is recorded between them.
+    /// Steps over the widest hidden block of children of `parent` starting at `slots.start` inside
+    /// `slots`, painted at `origin`, when the clips open around them hide them all by the reaches
+    /// kept of them, and answers the stepped range and what a look at each would have learned of
+    /// them together. The mark is the one each would have been taken at: nothing is recorded
+    /// between them.
     fn step_over(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         parent: &crate::storage::RenderNode,
         blocks: &mut ChildBlocks,
-        block: std::ops::Range<usize>,
+        slots: std::ops::Range<usize>,
         origin: Offset,
         cull: Cull,
-    ) -> Option<WalkReport> {
-        let BlockLook::Hidden { report, ask } = blocks.look(block.start, origin, cull) else {
-            return None;
-        };
+    ) -> Option<(std::ops::Range<usize>, WalkReport)> {
+        let (block, report, ask) = blocks.hidden_at(slots, origin, cull)?;
         if ask {
             let start = block.start;
             let holds = |&child: &RenderId| {
@@ -1187,14 +1194,14 @@ impl PipelineOwner {
                     .get(child)
                     .is_some_and(|node| composer.work.reach.holds(child, node.owes_paint_work()))
             };
-            if !parent.children().get(block)?.iter().all(holds) {
+            if !parent.children().get(block.clone())?.iter().all(holds) {
                 return None;
             }
             blocks.mark_block_current(start);
         }
         // Seals the parent's open run.
         composer.mark();
-        Some(report)
+        Some((block, report))
     }
 
     /// Paints the child `child_id` into the content the composer is building, or leaves it

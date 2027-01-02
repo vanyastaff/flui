@@ -85,6 +85,9 @@ pub struct ElementNode {
     pub(crate) inherited: InheritedScope,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ElementNode>() == 72);
+
 fn narrow_slot(slot: usize) -> u32 {
     u32::try_from(slot).expect("BUG: an element has fewer than 2^32 children")
 }
@@ -109,7 +112,6 @@ impl ElementNode {
         node.set_depth(usize::from(parent.is_some()));
         node
     }
-
     /// Set this node's depth in the tree and stamp it onto its element, so
     /// [`ElementBase::depth`] and [`Self::depth`] never disagree.
     ///
@@ -129,7 +131,6 @@ impl ElementNode {
             kind.set_depth(crate::view::ElementDepth::new(depth));
         }
     }
-
     /// The nearest in-scope [`InheritedView`](crate::view::InheritedView)
     /// provider whose view type is `type_id`, in O(1).
     ///
@@ -140,12 +141,10 @@ impl ElementNode {
     pub(crate) fn inherited_provider(&self, type_id: TypeId) -> Option<ElementId> {
         self.inherited.get(type_id)
     }
-
     /// Message for the `expect` in the element accessors — the element is
     /// absent only inside the `build_scope` take/put window.
     const ELEMENT_PRESENT: &'static str =
         "ElementNode::element accessed while extracted by build_scope (take/put window)";
-
     /// Get the Element.
     ///
     /// # Panics
@@ -158,7 +157,6 @@ impl ElementNode {
     pub fn element(&self) -> &dyn ElementBase {
         self.kind.as_ref().expect(Self::ELEMENT_PRESENT).element()
     }
-
     /// Get the Element mutably.
     ///
     /// # Panics
@@ -171,7 +169,6 @@ impl ElementNode {
             .expect(Self::ELEMENT_PRESENT)
             .element_mut()
     }
-
     /// Get the Element, or `None` if it is currently extracted (the
     /// transient `build_scope` hole — see [`Self::element`]).
     ///
@@ -181,39 +178,22 @@ impl ElementNode {
     pub fn element_opt(&self) -> Option<&dyn ElementBase> {
         self.kind.as_ref().map(ElementKind::element)
     }
-
     /// Get the parent ElementId.
     pub fn parent(&self) -> Option<ElementId> {
         self.parent
     }
-
     /// Get the depth in the tree.
     pub fn depth(&self) -> usize {
         (self.depth_and_place >> TuplePlace::BITS) as usize
     }
-
-    /// Where this element stands in its parent's tuple of children, by which a keyless child is
-    /// told from its siblings.
-    pub(crate) fn place(&self) -> TuplePlace {
-        TuplePlace::from_bits(self.depth_and_place)
-    }
-
-    /// Records the place of the view this element was last given.
-    pub(crate) fn set_place(&mut self, place: TuplePlace) {
-        let depth_bits = self.depth_and_place >> TuplePlace::BITS << TuplePlace::BITS;
-        self.depth_and_place = depth_bits | place.to_bits();
-    }
-
     /// Get the slot index.
     pub fn slot(&self) -> usize {
         self.slot as usize
     }
-
     /// Moves this node to another slot of its parent.
     pub(crate) fn set_slot(&mut self, slot: usize) {
         self.slot = narrow_slot(slot);
     }
-
     /// The key of the view this element holds, or `None` for a keyless view
     /// or a node whose element `build_scope` has taken out to build it.
     ///
@@ -223,10 +203,19 @@ impl ElementNode {
     pub fn key(&self) -> Option<&dyn ViewKey> {
         self.element_opt()?.current_key()
     }
-
     /// The hash of [`Self::key`], or `None` for a keyless view.
     pub fn key_hash(&self) -> Option<u64> {
         self.key().map(ViewKey::key_hash)
+    }
+    /// Where this element stands in its parent's tuple of children, by which a keyless child is
+    /// told from its siblings.
+    pub(crate) fn place(&self) -> TuplePlace {
+        TuplePlace::from_bits(self.depth_and_place)
+    }
+    /// Records the place of the view this element was last given.
+    pub(crate) fn set_place(&mut self, place: TuplePlace) {
+        let depth_bits = self.depth_and_place >> TuplePlace::BITS << TuplePlace::BITS;
+        self.depth_and_place = depth_bits | place.to_bits();
     }
 
     /// Borrow this node's parallel, id-based child list.

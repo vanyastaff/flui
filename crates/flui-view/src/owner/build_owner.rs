@@ -296,6 +296,9 @@ pub struct BuildOwner {
     /// The build phase's scratch lists (ADR-0328 §3), reset as the render-edge sync ends.
     frame_arena: flui_foundation::arena::FrameArena,
 
+    /// Reusable child-view list for multi-child render elements during rebuilds.
+    pub(crate) child_views_scratch: Vec<crate::BoxedView>,
+
     /// Registry of live build-during-layout nodes, one per
     /// mounted layout-builder element, keyed by its render object's `RenderId`.
     /// Drained every layout pass by
@@ -479,6 +482,7 @@ impl BuildOwner {
             child_manager_registry: RefCell::new(FxHashMap::default()),
             lazy_service: child_requests::LazyServiceState::default(),
             frame_arena: flui_foundation::arena::FrameArena::new(),
+            child_views_scratch: Vec::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
             lazy_band_pass_budget: super::layout_builder::MAX_LAZY_BAND_PASSES,
             build_scope_queues: None,
@@ -611,6 +615,8 @@ impl BuildOwner {
             build_profiles: &self.build_profiles,
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             kept_image: &mut self.kept_image,
+            child_views_scratch: &mut self.child_views_scratch,
+            expected_child_views: 0,
             build_recovered: None,
             reactive: &self.reactive,
             lifecycle_panic_handoff: &self.lifecycle_panic_handoff,

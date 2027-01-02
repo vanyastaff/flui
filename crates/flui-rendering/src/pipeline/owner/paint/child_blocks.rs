@@ -1,9 +1,10 @@
 //! Runs of hidden children a repaint of a long parent steps over in one test (ADR-0490 §5).
 //!
-//! The children of a parent with more than [`BLOCK`] of them fall into blocks of that many
-//! neighbours. A block holds the union of the reaches the last paint of the parent learned of its
-//! children, so where the clips hide the union they hide each child, and the walk answers for all of
-//! them at once what it would have answered for each by the reach kept of it.
+//! The children of a parent with more than [`BLOCK`] of them fall into a hierarchy of blocks:
+//! [`BLOCK`] neighbours at the finest level, and [`BLOCK`] blocks of the level below at each
+//! coarser level while more than one block remains. Each block holds the union of the reaches the
+//! last paint of the parent learned of the children it covers, so where the clips hide the union
+//! they hide every child under it, and the walk steps over the widest hidden block at once.
 //!
 //! A block is a copy of the kept reaches of its children and of the places the parent's layout gave
 //! them. It is read only while these hold:
@@ -11,21 +12,25 @@
 //! - the places, by the parent's layout generation, which every layout of it that succeeds advances;
 //! - which child is in which slot, by the count of edits of the parent's child list: a layout that
 //!   fails commits no generation, and its parent is painted with the list it has now;
-//! - the reaches, by the marks that pass through the parent: a mark for paint of anything a child
-//!   holds flags the parent too, and what forgets the reach of a child forgets the reaches of all
-//!   above it. A parent neither has reached asks its children nothing. Any other has the block ask
-//!   each child whether its own reach still stands.
+//! - the reaches, by the marks that pass through the parent: a change of the parent itself
+//!   unsettles every block under it, while a paint mark or a forgotten reach coming from a child
+//!   unsettles only the blocks covering that child's slot. An unsettled coarse block falls through
+//!   to its finer blocks so clean neighbours are still stepped over without asking their children,
+//!   and an unsettled fine block asks its children whether their reaches still stand.
+
+use std::ops::Range;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use super::super::eviction::evict_records;
 use super::reach::{Cull, Reach, WalkReport};
 
-/// How many neighbours a block covers: as many as a block of the scene's walk does
-/// (`flui-layer`, `scene/siblings.rs`).
-pub(super) const BLOCK: usize = 16;
+/// How many neighbours a finest block covers, and how many blocks of a level a block of the next
+/// level covers: as many as a block of the scene's walk does (`flui-layer`, `scene/siblings.rs`).
+pub(in crate::pipeline) const BLOCK: usize = 16;
 
 /// How far outside a clip a block moved since it was learned has to lie to be stepped over, in the
 /// units of the content. The places its children would be asked at are sums of the same terms in
@@ -36,7 +41,7 @@ const ROUNDING: f64 = 1.0 / 1024.0;
 /// The largest coordinate [`ROUNDING`] covers: an `f64` steps by 2⁻²⁰ there.
 const FARTHEST: f64 = 4_294_967_296.0;
 
-/// What a paint of a parent learned of [`BLOCK`] neighbours, or of the fewer at the end.
+/// What a paint of a parent learned of a block of neighbours, or of the fewer at the end.
 #[derive(Clone, Copy, Debug)]
 struct Block {
     /// Where the parent was painted.
@@ -46,25 +51,57 @@ struct Block {
     reach: Reach,
     /// Whether a measure answers for each of them.
     measurable: bool,
-    /// The [`ChildBlocks::epoch`] in which each of the reaches was known to stand.
+    /// The [`ChildBlocks::epoch`] in which each of the reaches was known to stand, or `0` when a
+    /// child in this block was unsettled individually.
     epoch: u64,
 }
 
-/// The blocks of one parent.
-#[derive(Debug, Default)]
+/// One level of [`ChildBlocks`]: how many children each block covers, where this level's blocks
+/// begin in [`ChildBlocks::blocks`], and how many blocks this level holds.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    span: usize,
+    offset: usize,
+    count: usize,
+}
+
+/// The blocks of one parent, from finest (`BLOCK`) to coarsest (`BLOCK^k`).
+#[derive(Debug)]
 pub(super) struct ChildBlocks {
     /// How many children the parent had, how often their list was edited by then, and the layout
     /// that placed them.
     children: usize,
     edits: u32,
     layout: u32,
-    /// How often a mark or a forgotten reach passed through the parent. A block of an earlier epoch
-    /// asks its children: a paint of the parent need not come to every block, so each keeps its own.
+    /// Total block slots across all levels once allocated.
+    total_blocks: usize,
+    /// Advances whenever the parent itself is invalidated (`>= 1`). A block of an earlier epoch, or
+    /// of epoch `0` from a slot mark, asks its children: a paint of the parent need not come to
+    /// every block, so each keeps its own.
     epoch: u64,
-    /// `None` for a block one of whose children has no kept reach, or was not walked in its turn.
+    /// Levels from finest (`span == BLOCK`) to coarsest; two inline levels cover up to `4 096`
+    /// children without spilling.
+    levels: SmallVec<[Level; 2]>,
+    /// All levels packed finest-first, left empty until the first finest block is learned so a
+    /// parent of repaint boundaries or unlearned children allocates nothing.
     blocks: Vec<Option<Block>>,
-    /// The block being walked and the slot that comes next in it.
+    /// The finest block being walked and the slot that comes next in it.
     walking: Option<(Block, usize)>,
+}
+
+impl Default for ChildBlocks {
+    fn default() -> Self {
+        Self {
+            children: 0,
+            edits: 0,
+            layout: 0,
+            total_blocks: 0,
+            epoch: 1,
+            levels: SmallVec::new(),
+            blocks: Vec::new(),
+            walking: None,
+        }
+    }
 }
 
 /// What the blocks say of one of them.
@@ -78,22 +115,86 @@ pub(super) enum BlockLook {
 }
 
 impl ChildBlocks {
-    /// The slots of the block that starts at `slot`, where one does and `slots` holds all of it.
-    pub(super) fn starting_at(
-        &self,
-        slot: usize,
-        slots: &std::ops::Range<usize>,
-    ) -> Option<std::ops::Range<usize>> {
+    /// Resets the hierarchy to empty blocks over `children` at `(edits, layout)` without
+    /// allocating block storage until a block is learned.
+    fn reset(&mut self, children: usize, edits: u32, layout: u32) {
+        self.levels.clear();
+        let mut total = 0;
+        let mut covered = children;
+        let mut span = 1;
+        while covered > BLOCK {
+            covered = covered.div_ceil(BLOCK);
+            span *= BLOCK;
+            self.levels.push(Level {
+                span,
+                offset: total,
+                count: covered,
+            });
+            total += covered;
+        }
+        self.total_blocks = total;
+        self.blocks.clear();
+        self.children = children;
+        self.edits = edits;
+        self.layout = layout;
+        if self.epoch == 0 {
+            self.epoch = 1;
+        }
+    }
+
+    /// The slots of the finest block that starts at `slot`, where one does and `slots` holds all of
+    /// it.
+    #[cfg(test)]
+    pub(super) fn starting_at(&self, slot: usize, slots: &Range<usize>) -> Option<Range<usize>> {
         let end = slot.saturating_add(BLOCK).min(self.children);
         (slot.is_multiple_of(BLOCK) && slot < end && end <= slots.end).then_some(slot..end)
     }
 
-    /// What is known of the block that starts at `slot`, of a parent painted at `origin`
+    /// What is known of the finest block that starts at `slot`, of a parent painted at `origin`
     /// under `cull`.
+    #[cfg(test)]
     pub(super) fn look(&self, slot: usize, origin: Offset, cull: Cull) -> BlockLook {
         let Some(Some(block)) = self.blocks.get(slot / BLOCK) else {
             return BlockLook::Each;
         };
+        self.look_block(block, origin, cull)
+    }
+
+    /// The widest hidden block starting at `slots.start` that lies inside `slots`, with what a
+    /// walk of its children would learn together and whether its children still have to be asked.
+    ///
+    /// Coarse levels step over only when settled (`ask == false`); when a child under a coarse
+    /// block was unsettled, falling through lets its clean sibling sub-blocks step over without
+    /// asking their children.
+    pub(super) fn hidden_at(
+        &self,
+        slots: Range<usize>,
+        origin: Offset,
+        cull: Cull,
+    ) -> Option<(Range<usize>, WalkReport, bool)> {
+        let slot = slots.start;
+        for (level_index, &Level { span, offset, .. }) in self.levels.iter().enumerate().rev() {
+            if !slot.is_multiple_of(span) {
+                continue;
+            }
+            let end = slot.saturating_add(span).min(self.children);
+            if slot >= end || end > slots.end {
+                continue;
+            }
+            let Some(Some(block)) = self.blocks.get(offset + slot / span) else {
+                continue;
+            };
+            if level_index > 0 && block.epoch != self.epoch {
+                continue;
+            }
+            if let BlockLook::Hidden { report, ask } = self.look_block(block, origin, cull) {
+                return Some((slot..end, report, ask));
+            }
+        }
+        None
+    }
+
+    fn look_block(&self, block: &Block, origin: Offset, cull: Cull) -> BlockLook {
         let moved = origin - block.origin;
         let reach = block.reach.moved_by(moved);
         let near = if moved == Offset::ZERO {
@@ -128,19 +229,36 @@ impl ChildBlocks {
         }
     }
 
-    /// Notes that each child of the block that starts at `slot` was asked, and holds its reach.
+    /// Notes that each child of the finest block starting at `slot` was asked, and holds its reach.
     pub(super) fn mark_block_current(&mut self, slot: usize) {
         if let Some(Some(block)) = self.blocks.get_mut(slot / BLOCK) {
             block.epoch = self.epoch;
+            self.refresh_above(slot);
+        }
+    }
+
+    /// Notes that the child in `slot` or something below it was marked or had its reach forgotten,
+    /// leaving sibling blocks untouched.
+    pub(super) fn unsettle_slot(&mut self, slot: usize) {
+        if slot >= self.children {
+            self.epoch += 1;
+            return;
+        }
+        for &Level { span, offset, .. } in &self.levels {
+            if let Some(Some(block)) = self.blocks.get_mut(offset + slot / span) {
+                block.epoch = 0;
+            }
         }
     }
 
     /// Notes that the walk came to the child in `slot` by itself, under a parent painted at
-    /// `origin`. What its block held is of the walk before, and it holds again once
+    /// `origin`. What its blocks held is of the walk before, and the finest block holds again once
     /// [`Self::learn`] was told of each of its children in turn.
     pub(super) fn come_to(&mut self, slot: usize, origin: Offset) {
-        if let Some(held) = self.blocks.get_mut(slot / BLOCK) {
-            *held = None;
+        for &Level { span, offset, .. } in &self.levels {
+            if let Some(held) = self.blocks.get_mut(offset + slot / span) {
+                *held = None;
+            }
         }
         if slot.is_multiple_of(BLOCK) {
             let empty = Block {
@@ -166,9 +284,61 @@ impl ChildBlocks {
         *next += 1;
         if *next == self.children || next.is_multiple_of(BLOCK) {
             let whole = *block;
+            if self.blocks.is_empty() {
+                self.blocks.resize(self.total_blocks, None);
+            }
             if let Some(held) = self.blocks.get_mut(slot / BLOCK) {
                 *held = Some(whole);
+                self.refresh_above(slot);
             }
+        }
+    }
+
+    /// Recomputes the coarse blocks over `slot` whenever every sub-block in a group is present,
+    /// settled in the current epoch, and learned at the same parent origin.
+    fn refresh_above(&mut self, slot: usize) {
+        let mut sub_index = slot / BLOCK;
+        for level_index in 1..self.levels.len() {
+            let below = self.levels[level_index - 1];
+            let current = self.levels[level_index];
+            let group = sub_index / BLOCK;
+            let start = group * BLOCK;
+            let end = (start + BLOCK).min(below.count);
+            let subs = &self.blocks[below.offset + start..below.offset + end];
+            let combined = subs.last().and_then(|entry| *entry).and_then(|last| {
+                if last.epoch != self.epoch {
+                    return None;
+                }
+                let origin = last.origin;
+                let mut reach = Reach::Nothing;
+                let mut measurable = true;
+                for entry in subs {
+                    let sub = (*entry)?;
+                    if sub.epoch != self.epoch || sub.origin != origin {
+                        return None;
+                    }
+                    reach.add(sub.reach);
+                    measurable &= sub.measurable;
+                }
+                Some(Block {
+                    origin,
+                    reach,
+                    measurable,
+                    epoch: self.epoch,
+                })
+            });
+            self.blocks[current.offset + group] = combined;
+            if combined.is_none() {
+                let mut upper_group = group;
+                for &upper in &self.levels[level_index + 1..] {
+                    upper_group /= BLOCK;
+                    if let Some(held) = self.blocks.get_mut(upper.offset + upper_group) {
+                        *held = None;
+                    }
+                }
+                break;
+            }
+            sub_index = group;
         }
     }
 }
@@ -198,27 +368,39 @@ impl BlockCache {
         }
         let mut held = self.parents.get_mut(&parent).map_or_default(std::mem::take);
         if (held.children, held.edits, held.layout) != (children, edits, layout) {
-            held.blocks.clear();
-            held.blocks.resize(children.div_ceil(BLOCK), None);
-            held.children = children;
-            held.edits = edits;
-            held.layout = layout;
+            held.reset(children, edits, layout);
         }
         held.walking = None;
         Some(held)
     }
 
-    /// Keeps the blocks a finished paint of `parent` leaves.
+    /// Keeps the blocks a finished paint of `parent` leaves, dropping an empty shell when no block
+    /// was learned.
     pub(super) fn put_back(&mut self, parent: RenderId, blocks: ChildBlocks) {
-        self.parents.insert(parent, blocks);
+        if blocks.blocks.is_empty() {
+            self.forget(parent);
+        } else {
+            self.parents.insert(parent, blocks);
+        }
     }
 
-    /// Notes that `parent` or something below it was marked, or a reach kept there forgotten.
+    /// Notes that `parent` itself changed or its whole reach was forgotten, so every block under it
+    /// asks its children once.
     pub(super) fn unsettle(&mut self, parent: RenderId) {
         if !self.parents.is_empty()
             && let Some(blocks) = self.parents.get_mut(&parent)
         {
             blocks.epoch += 1;
+        }
+    }
+
+    /// Notes that the child in `slot` of `parent`, or something below that child, was marked or had
+    /// its reach forgotten.
+    pub(super) fn unsettle_slot(&mut self, parent: RenderId, slot: usize) {
+        if !self.parents.is_empty()
+            && let Some(blocks) = self.parents.get_mut(&parent)
+        {
+            blocks.unsettle_slot(slot);
         }
     }
 
@@ -497,5 +679,79 @@ mod tests {
         removed.insert(parent());
         cache.evict(&removed);
         assert!(cache.parents.is_empty());
+    }
+
+    /// A list past sixteen blocks steps over hidden runs of 256 in one check, and unsettling one
+    /// child slot breaks only its coarse block so clean neighbours still step over without asking
+    /// their children.
+    #[test]
+    fn coarse_blocks_step_over_runs_of_256_and_slot_unsettling_isolates_one_block() {
+        let slots = 0..600;
+        let mut cache = painted(600);
+        let blocks = cache.take(parent(), 600, EDITS, 1).expect("blocks");
+
+        let collect_steps = |blocks: &ChildBlocks, origin: Offset| -> Vec<(Range<usize>, bool)> {
+            let mut stepped = Vec::new();
+            let mut next = slots.start;
+            while next < slots.end {
+                if let Some((range, _, ask)) = blocks.hidden_at(next..slots.end, origin, WINDOW) {
+                    next = range.end;
+                    stepped.push((range, ask));
+                } else {
+                    next += 1;
+                }
+            }
+            stepped
+        };
+
+        // Rows 0..3 overlap WINDOW (0..50); 16..256 step by 16 (15 blocks), then 256..512 and
+        // 512..600 step as two coarse blocks without asking any child.
+        let initial = collect_steps(&blocks, Offset::ZERO);
+        assert_eq!(initial.first(), Some(&(16..32, false)));
+        assert_eq!(
+            &initial[15..],
+            &[(256..512, false), (512..600, false)],
+            "coarse blocks cover 256..512 and 512..600 in two steps"
+        );
+        cache.put_back(parent(), blocks);
+
+        // Unsettling slot 300 leaves 512..600 as a single settled coarse step and asks only the
+        // one fine block 288..304 inside 256..512.
+        cache.unsettle_slot(parent(), 300);
+        let mut blocks = cache.take(parent(), 600, EDITS, 1).expect("blocks");
+        let after_slot_mark = collect_steps(&blocks, Offset::ZERO);
+        let asked: Vec<(usize, usize)> = after_slot_mark
+            .iter()
+            .filter(|(_, ask)| *ask)
+            .map(|(range, _)| (range.start, range.end))
+            .collect();
+        assert_eq!(
+            asked,
+            [(288, 304)],
+            "only the marked slot's fine block asks"
+        );
+        assert_eq!(
+            after_slot_mark.last(),
+            Some(&(512..600, false)),
+            "the untouched coarse block still steps over in one test"
+        );
+
+        // Once 288..304 stands, the coarse block 256..512 is whole and settled again.
+        blocks.mark_block_current(288);
+        let restored = collect_steps(&blocks, Offset::ZERO);
+        assert_eq!(&restored[15..], &[(256..512, false), (512..600, false)]);
+
+        // A parent whose children are never learned (such as repaint boundaries) allocates no
+        // block vector and leaves no entry in the cache.
+        let mut boundary_only = BlockCache::default();
+        let mut unlearned = boundary_only
+            .take(parent(), 1_000, EDITS, 1)
+            .expect("wide parent");
+        for slot in 0..1_000 {
+            unlearned.come_to(slot, Offset::ZERO);
+        }
+        assert_eq!(unlearned.blocks.capacity(), 0);
+        boundary_only.put_back(parent(), unlearned);
+        assert_eq!(boundary_only.parents.len(), 0);
     }
 }

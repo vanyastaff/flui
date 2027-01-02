@@ -67,14 +67,43 @@ enum SlotState {
     Retired,
 }
 
+/// Packed single-byte header flags on a [`Slot`], keeping the header inside two 64-bit words.
+struct SlotFlags(Cell<u8>);
+
+impl SlotFlags {
+    const IN_FLIGHT: u8 = 1 << 0;
+    const IN_TEARDOWN: u8 = 1 << 1;
+    const IN_CHILD_LIST: u8 = 1 << 2;
+
+    const fn empty() -> Self {
+        Self(Cell::new(0))
+    }
+
+    #[inline]
+    fn clear(&self) {
+        self.0.set(0);
+    }
+
+    #[inline]
+    fn contains(&self, bit: u8) -> bool {
+        self.0.get() & bit != 0
+    }
+
+    #[inline]
+    fn set(&self, bit: u8, enabled: bool) -> bool {
+        let old = self.0.get();
+        let next = if enabled { old | bit } else { old & !bit };
+        self.0.set(next);
+        old & bit != 0
+    }
+}
+
 struct Slot {
     /// The count of the occupant, `None` while the state is not [`SlotState::Occupied`]: what an
     /// id is checked against, readable while the state is borrowed. Set at insert and cleared at
     /// vacate, through `&mut NodeSlab` alone. `Count` wraps `NonZeroU32`, so `Option<Count>` stays
     /// 4 bytes with `None` represented as 0.
     occupant: Option<Count>,
-    /// Set while an [`EnteredNode`] of the slot lives.
-    in_flight: Cell<bool>,
     /// The occupant's parent, written by [`NodeSlab::set_parent`] alone. It lives here and not in
     /// the node, so the walk can check a parent-to-child edge without reading a node that is
     /// borrowed.
@@ -85,22 +114,22 @@ struct Slot {
     /// stale and nothing else, as does a new occupant that finds its predecessor's place here. A
     /// `u16`, so the header stays in the padding before `state`.
     index_in_parent: Cell<u16>,
-    /// Whether the occupant is a member of the open teardown, written by
-    /// [`NodeSlab::set_in_teardown`] and cleared with the slot. It lives here so that asking about
-    /// a node and its parent reads the two slots a resolve reads anyway, and searches no list.
-    in_teardown: Cell<bool>,
+    /// Packed `in_flight`, `in_teardown`, and transient `in_child_list` bits.
+    flags: SlotFlags,
     state: UnsafeCell<SlotState>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Slot>() == size_of::<SlotState>() + 16);
 
 impl Slot {
     /// An occupied slot for `node`, whose id the ledger minted as `id`.
     fn occupied_by(id: RenderId, node: RenderNode) -> Self {
         Self {
             occupant: Some(id.name().count()),
-            in_flight: Cell::new(false),
             parent: Cell::new(None),
             index_in_parent: Cell::new(0),
-            in_teardown: Cell::new(false),
+            flags: SlotFlags::empty(),
             state: UnsafeCell::new(SlotState::Occupied(node)),
         }
     }
@@ -328,8 +357,7 @@ impl NodeSlab {
         *slot.state.get_mut() = emptied;
         slot.occupant = None;
         slot.parent.set(None);
-        slot.in_flight.set(false);
-        slot.in_teardown.set(false);
+        slot.flags.clear();
         if let Some(release) = release {
             self.ledger.commit(release);
             self.free_head = Some(link);
@@ -387,19 +415,35 @@ impl NodeSlab {
     /// Marks the occupant as a member of the open teardown, or as none. A stale id writes nothing.
     pub(super) fn set_in_teardown(&mut self, id: RenderId, member: bool) {
         if let Some(header) = self.resolve(id) {
-            header.in_teardown.set(member);
+            let _ = header.flags.set(SlotFlags::IN_TEARDOWN, member);
         }
+    }
+
+    /// Sets `in_child_list` on the occupant of `id` and returns its previous value, or `None` for
+    /// a stale id.
+    pub(super) fn set_in_child_list(&mut self, id: RenderId, listed: bool) -> Option<bool> {
+        Some(
+            self.resolve(id)?
+                .flags
+                .set(SlotFlags::IN_CHILD_LIST, listed),
+        )
+    }
+
+    /// Whether the occupant of `id` currently carries `in_child_list`; `false` for a stale id.
+    pub(super) fn in_child_list(&self, id: RenderId) -> bool {
+        self.resolve(id)
+            .is_some_and(|header| header.flags.contains(SlotFlags::IN_CHILD_LIST))
     }
 
     /// Whether the occupant and its parent are both marked; `false` for a stale id or parent.
     pub(super) fn in_teardown_with_parent(&self, id: RenderId) -> bool {
         self.resolve(id).is_some_and(|header| {
-            header.in_teardown.get()
+            header.flags.contains(SlotFlags::IN_TEARDOWN)
                 && header
                     .parent
                     .get()
                     .and_then(|parent| self.resolve(parent))
-                    .is_some_and(|parent| parent.in_teardown.get())
+                    .is_some_and(|parent| parent.flags.contains(SlotFlags::IN_TEARDOWN))
         })
     }
 
@@ -466,7 +510,7 @@ impl<'tree> TreeLease<'tree> {
     #[inline]
     pub(crate) fn enter(&self, id: RenderId) -> Result<EnteredNode<'_, 'tree>, EnterRefusal> {
         let slot = self.slot(id).ok_or(EnterRefusal::Missing)?;
-        if slot.in_flight.replace(true) {
+        if slot.flags.set(SlotFlags::IN_FLIGHT, true) {
             return Err(EnterRefusal::InFlight);
         }
         // SAFETY: nothing but an entry reaches a state while the lease holds the slab (invariant 1).
@@ -480,7 +524,7 @@ impl<'tree> TreeLease<'tree> {
             }
         };
         let Some(node) = node else {
-            slot.in_flight.set(false);
+            let _ = slot.flags.set(SlotFlags::IN_FLIGHT, false);
             return Err(EnterRefusal::Missing);
         };
         Ok(EnteredNode {
@@ -543,7 +587,7 @@ impl Drop for EnteredNode<'_, '_> {
     fn drop(&mut self) {
         // Nothing empties the slot while the lease lives (invariant 1), so the entry clears the bit
         // it set without resolving its id again.
-        self.slot.in_flight.set(false);
+        let _ = self.slot.flags.set(SlotFlags::IN_FLIGHT, false);
     }
 }
 

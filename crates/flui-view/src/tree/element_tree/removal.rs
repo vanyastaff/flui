@@ -64,6 +64,11 @@ impl RemovalScratch {
         self.render_members.clear();
         self.render_members.shrink_to(Self::KEPT_CAPACITY);
     }
+
+    /// Free every buffer under memory pressure.
+    pub(super) fn release_room(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl ElementTree {

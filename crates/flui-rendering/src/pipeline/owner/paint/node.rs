@@ -126,9 +126,9 @@ impl PipelineOwner {
         let own_invalidation =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
         let owes_paint = own_invalidation || render_node.needs_paint();
-        // Whoever takes the flags tells the blocks: a walk may end before it comes to the children, and
-        // the next one finds the flags spent.
-        if owes_paint {
+        // A change of the node itself unsettles every block under it; a mark from below unsettled
+        // its child's slot as it walked up, before any pass could spend the flags.
+        if own_invalidation {
             composer.work.reach.blocks.unsettle(node_id);
         }
 

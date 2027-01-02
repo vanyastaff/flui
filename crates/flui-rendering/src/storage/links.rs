@@ -114,6 +114,12 @@ impl NodeLinks {
         self.children.push(child);
     }
 
+    /// Reserves room for `additional` more child IDs without changing the list.
+    #[inline]
+    pub(crate) fn reserve_children(&mut self, additional: usize) {
+        self.children.reserve_exact(additional);
+    }
+
     /// Removes a child ID.
     ///
     /// Returns `true` if the child was found and removed.

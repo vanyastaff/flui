@@ -61,10 +61,6 @@ pub struct RenderTree {
     /// slab: see [`ChildTransforms`].
     child_transforms: ChildTransforms,
 
-    /// Reusable membership scratch for `set_children` when a parent has more
-    /// than `INLINE_SET_CHILDREN_SCAN` children.
-    listed_scratch: rustc_hash::FxHashSet<RenderId>,
-
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -153,7 +149,6 @@ impl RenderTree {
             nodes: NodeSlab::on(ledger),
             input_region_sources: SlotSet::new(),
             child_transforms: ChildTransforms::default(),
-            listed_scratch: rustc_hash::FxHashSet::default(),
             revision: 0,
         }
     }
@@ -426,9 +421,6 @@ impl RenderTree {
         parent_id: RenderId,
         children: &[RenderId],
     ) -> ChildrenUpdate {
-        const INLINE_SCAN_LIMIT: usize = 16;
-        const KEPT_SCRATCH_CAP: usize = 256;
-
         let mut update = ChildrenUpdate::default();
         let Some(parent) = self.get(parent_id) else {
             return update;
@@ -438,37 +430,29 @@ impl RenderTree {
         }
         update.changed = true;
         let parent_depth = parent.depth();
-        let use_scratch = children.len() > INLINE_SCAN_LIMIT;
-        if use_scratch {
-            self.listed_scratch.clear();
-            self.listed_scratch.reserve(children.len());
-            for &id in children {
-                let fresh = self.listed_scratch.insert(id);
-                debug_assert!(
-                    fresh,
-                    "set_children: {parent_id:?}'s new child list repeats an id"
-                );
-            }
-        } else {
-            debug_assert!(
-                (1..children.len()).all(|i| !children[..i].contains(&children[i])),
-                "set_children: {parent_id:?}'s new child list repeats an id"
-            );
-        }
-
         let mut current = self
             .get_mut(parent_id)
             .expect("BUG: the parent resolved above")
             .links_mut()
             .take_children();
 
+        let mut repeated = false;
+        for (at, &child_id) in children.iter().enumerate() {
+            match self.nodes.set_in_child_list(child_id, true) {
+                Some(already) => repeated |= already,
+                None => {
+                    #[cfg(debug_assertions)]
+                    {
+                        repeated |= children[..at].contains(&child_id);
+                    }
+                    #[cfg(not(debug_assertions))]
+                    let _ = at;
+                }
+            }
+        }
+
         for &child_id in &current {
-            let stays = if use_scratch {
-                self.listed_scratch.contains(&child_id)
-            } else {
-                children.contains(&child_id)
-            };
-            if stays {
+            if self.nodes.in_child_list(child_id) {
                 continue;
             }
             if self.parent(child_id) == Some(parent_id) {
@@ -477,22 +461,37 @@ impl RenderTree {
                 update.membership_changed = true;
             }
         }
-        if use_scratch {
-            self.listed_scratch.clear();
-            if self.listed_scratch.capacity() > KEPT_SCRATCH_CAP
-                && children.len() <= INLINE_SCAN_LIMIT * 4
-            {
-                self.listed_scratch.shrink_to(INLINE_SCAN_LIMIT * 4);
-            }
+
+        for &child_id in children {
+            let _ = self.nodes.set_in_child_list(child_id, false);
+        }
+        if repeated {
+            // Put the old list back before tripping the debug invariant so a caught panic leaves
+            // the parent coherent.
+            self.get_mut(parent_id)
+                .expect("BUG: the parent resolved above and no node was removed since")
+                .links_mut()
+                .restore_children(current);
+            debug_assert!(
+                !repeated,
+                "set_children: {parent_id:?}'s new child list repeats an id"
+            );
+            return update;
         }
 
         current.clear();
-        current.reserve(children.len());
+        if current.capacity() < children.len() {
+            current.reserve_exact(children.len() - current.len());
+        }
         for &child_id in children {
             if !self.contains(child_id) {
                 continue;
             }
+            let slot = current.len();
             current.push(child_id);
+            if let Ok(slot) = u16::try_from(slot) {
+                self.nodes.set_index_in_parent(child_id, slot);
+            }
             let donor = self.parent(child_id);
             if donor == Some(parent_id) {
                 continue;
@@ -511,6 +510,9 @@ impl RenderTree {
             self.set_parent_link(child_id, Some(parent_id));
             self.redepth_subtree(child_id, child_depth(parent_depth));
             update.membership_changed = true;
+        }
+        if current.spilled() && current.capacity() / 4 > current.len() {
+            current.shrink_to_fit();
         }
 
         self.get_mut(parent_id)
@@ -1319,5 +1321,42 @@ mod tests {
 
         assert_eq!(tree.depth(top), Some(1));
         assert_eq!(tree.depth(leaf), Some(u16::MAX));
+    }
+
+    #[test]
+    fn set_children_reorders_adopts_detaches_and_refreshes_position_hints() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let donor = tree.insert_box(make_leaf());
+        let children: Vec<RenderId> = (0..16)
+            .map(|_| tree.insert_box_child(root, make_leaf()).expect("child"))
+            .collect();
+        let adopted = tree.insert_box_child(donor, make_leaf()).expect("adopted");
+        let stale = tree.insert_box(make_leaf());
+        assert!(tree.remove_shallow(stale).is_some());
+
+        let reversed: Vec<RenderId> = children.iter().rev().copied().collect();
+        let pure_reorder = tree.set_children(root, &reversed);
+        assert!(pure_reorder.changed);
+        assert!(!pure_reorder.membership_changed);
+        assert_eq!(pure_reorder.donors.as_slice(), &[]);
+        for (expected_slot, &id) in reversed.iter().enumerate() {
+            assert_eq!(
+                tree.nodes.index_in_parent(id),
+                Some(u16::try_from(expected_slot).expect("small slot")),
+                "reorder stamps each child's position hint immediately"
+            );
+            assert!(!tree.nodes.in_child_list(id));
+        }
+
+        let mixed = [reversed[0], adopted, stale, reversed[5]];
+        let edited = tree.set_children(root, &mixed);
+        assert!(edited.changed);
+        assert!(edited.membership_changed);
+        assert_eq!(edited.donors.as_slice(), [donor]);
+        assert_eq!(tree.children(root), [reversed[0], adopted, reversed[5]]);
+        assert_eq!(tree.parent(adopted), Some(root));
+        assert_eq!(tree.parent(reversed[1]), None);
+        assert_eq!(tree.depth(reversed[1]), Some(0));
     }
 }

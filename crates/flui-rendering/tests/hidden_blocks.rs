@@ -330,6 +330,37 @@ pub(crate) fn a_row_that_changed_places_before_a_failed_layout_shows() {
     assert_eq!(page.frame().0, [20.0, 40.0, 0.0]);
 }
 
+/// Over a list wide enough for coarse 256-child blocks, a second sibling marked in the same frame
+/// after an earlier sibling already flagged the column still unsettles its own fine block across
+/// frames that skip the tail, while leaving sibling blocks stepped over.
+#[test]
+pub(crate) fn a_second_sibling_marked_under_a_coarse_block_wakes_its_fine_block() {
+    let band: Rc<Cell<(usize, usize)>> = Rc::new(Cell::new((0, 600)));
+    let painted = Rc::clone(&band);
+    let mut page = Page::new(600, move |ctx| {
+        let _ = ctx.paint_anchor();
+        let (first, end) = painted.get();
+        for row in first..end {
+            ctx.paint_child(row);
+        }
+    });
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 602));
+
+    // Row 1 marks the column first; row 400 (inside coarse block 256..512) marks while the column
+    // already carries `NEEDS_PAINT`, and this frame stops at row 16 before reaching 256..512.
+    // The column is painted alone: neither child of the window is looked at.
+    band.set((0, 16));
+    page.sink(1, 5.0);
+    page.sink(400, -7_990.0);
+    assert_eq!(page.frame(), (vec![0.0, 25.0, 40.0], 16));
+
+    // Restoring the full range and moving the anchor repaints the column unmarked: it steps over
+    // every clean fine and coarse block and still walks 400..416 so row 400's ink appears.
+    band.set((0, 600));
+    page.scroll(5.0);
+    assert_eq!(page.frame(), (vec![-5.0, 20.0, 35.0, 5.0], 2 + 16 + 16));
+}
+
 /// Paints every row, first to last.
 fn paint_rows(ctx: &mut PaintContext<'_, Variable>) {
     ctx.paint_children();

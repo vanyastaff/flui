@@ -47,7 +47,7 @@ const _: () = assert!(std::mem::size_of::<Link>() == 4);
 const _: () = assert!(std::mem::size_of::<Chain>() == 8);
 
 /// Positions `0..len` bucketed by key hash, each bucket in insertion order.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[expect(
     clippy::disallowed_types,
     reason = "indexed by view keys, whose hashes an application derives from its own data, so the table keeps SipHash's random seed against chosen collisions"
@@ -64,6 +64,12 @@ pub(crate) struct KeyHashIndex {
     links: Vec<Link>,
     /// The number of positions the index covers.
     len: usize,
+}
+
+impl Default for KeyHashIndex {
+    fn default() -> Self {
+        Self::over(0)
+    }
 }
 
 impl KeyHashIndex {
@@ -108,6 +114,32 @@ impl KeyHashIndex {
             self.links.clear();
             self.chains.clear();
         }
+    }
+
+    /// Ready this index for a fresh pass over `0..len`, keeping its allocated
+    /// buckets and link buffer. A keyless pass leaves both empty and touches no
+    /// memory.
+    pub(crate) fn prepare(&mut self, len: usize) {
+        self.reset_for(len);
+    }
+
+    /// Empty the index after a pass, shrinking buffers above `kept_capacity` so
+    /// a single large list does not hold its peak forever.
+    pub(crate) fn reset(&mut self, kept_capacity: usize) {
+        self.inline.clear();
+        self.inline_occupied = 0;
+        self.chains.clear();
+        if self.chains.capacity() > kept_capacity {
+            self.chains.shrink_to(kept_capacity);
+        }
+        self.links.clear();
+        self.links.shrink_to(kept_capacity);
+        self.len = 0;
+    }
+
+    /// Free every buffer held by the index under memory pressure.
+    pub(crate) fn release_room(&mut self) {
+        *self = Self::over(0);
     }
 
     /// Append `position` to the bucket of `hash`.
@@ -298,6 +330,56 @@ mod tests {
         let mut index = KeyHashIndex::over(2);
         index.insert(1, 0);
         index.insert(2, 0);
+    }
+
+    /// Reusing an index across passes keeps its allocated buffers without
+    /// carrying chains over, shrinks buffers past the kept bound, and drops
+    /// every allocation on release.
+    #[test]
+    fn prepare_and_reset_reuse_room_until_released() {
+        let mut index = KeyHashIndex::default();
+        index.prepare(16);
+        assert_eq!(
+            index.links.capacity(),
+            0,
+            "a keyless pass allocates no links"
+        );
+        assert_eq!(
+            index.chains.capacity(),
+            0,
+            "a keyless pass allocates no chains"
+        );
+
+        index.prepare(32);
+        for pos in 0..32 {
+            index.insert((pos % 5) as u64, pos);
+        }
+        assert_eq!(bucket(&index, 2), [2, 7, 12, 17, 22, 27]);
+        assert_eq!(index.claim(2, |pos| pos == 12), Some(12));
+        let links_room = index.links.capacity();
+        let chains_room = index.chains.capacity();
+        assert!(links_room >= 32);
+        assert!(chains_room >= 32);
+
+        index.reset(64);
+        assert_eq!(bucket(&index, 2), Vec::<usize>::new());
+        assert_eq!(index.links.capacity(), links_room);
+        assert_eq!(index.chains.capacity(), chains_room);
+
+        index.prepare(32);
+        for pos in (0..32).rev() {
+            index.insert((pos % 5) as u64, pos);
+        }
+        assert_eq!(bucket(&index, 2), [27, 22, 17, 12, 7, 2]);
+        assert_eq!(index.links.capacity(), links_room);
+        assert_eq!(index.chains.capacity(), chains_room);
+
+        index.reset(4);
+        assert!(index.links.capacity() < links_room);
+
+        index.release_room();
+        assert_eq!(index.links.capacity(), 0);
+        assert_eq!(index.chains.capacity(), 0);
     }
 
     #[test]

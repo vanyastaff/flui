@@ -26,6 +26,7 @@ impl BuildOwner {
             queues.scope_memo.release_room();
         }
         self.reactive.release_room();
+        self.child_views_scratch = Vec::new();
     }
 
     /// The bytes the dirty queue and its reasons hold, used or not: the
