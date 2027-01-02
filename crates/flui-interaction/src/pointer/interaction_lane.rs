@@ -948,11 +948,37 @@ impl ShaderMaskCell {
 pub(super) enum LocalEventTransform {
     /// The entry captured no transform; it receives the global event.
     Global,
+    /// A pure finite 2D translation `(dx, dy)` (determinant is 1.0, avoiding
+    /// both 4x4 cofactor inversion and projective ray-plane unprojection).
+    Offset(Offset<f64>),
     /// The already-composed global-to-local transform, applied directly.
     Local(Matrix4),
     /// The captured transform is singular; the entry is skipped, matching the
     /// pre-route dispatch behavior for non-invertible transforms.
     NonInvertible,
+}
+
+/// Whether `transform` is a pure finite 2D translation (`z = 0`, unit linear
+/// part, no perspective).
+#[inline]
+fn is_pure_2d_translation(transform: &Matrix4) -> bool {
+    let m = &transform.m;
+    m[0] == 1.0
+        && m[1] == 0.0
+        && m[2] == 0.0
+        && m[3] == 0.0
+        && m[4] == 0.0
+        && m[5] == 1.0
+        && m[6] == 0.0
+        && m[7] == 0.0
+        && m[8] == 0.0
+        && m[9] == 0.0
+        && m[10] == 1.0
+        && m[11] == 0.0
+        && m[14] == 0.0
+        && m[15] == 1.0
+        && m[12].is_finite()
+        && m[13].is_finite()
 }
 
 impl LocalEventTransform {
@@ -963,6 +989,9 @@ impl LocalEventTransform {
             // original event, including both histories, instead of owning a
             // localized copy. Approximate identity would erase real motion.
             Some(transform) if *transform == Matrix4::IDENTITY => Self::Global,
+            Some(transform) if is_pure_2d_translation(transform) => {
+                Self::Offset(Offset::new(transform.m[12], transform.m[13]))
+            }
             // `HitTestResult` composes `transform` by left-multiplying each
             // ancestor level's own inverse as the walk descends (see
             // `HitTestEntry::transform`'s doc), so it already maps global to
@@ -978,6 +1007,10 @@ impl LocalEventTransform {
                 }
             }
         }
+    }
+
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self, Self::Offset(_) | Self::Local(_))
     }
 }
 
@@ -1046,8 +1079,16 @@ impl ResolvedHitRoute {
             if entry.owner.is_closed() || !entry.handler_cell.hears(event) {
                 continue;
             }
+            let mut translation_matrix = Matrix4::IDENTITY;
             let local = match &entry.local_transform {
                 LocalEventTransform::Global => None,
+                LocalEventTransform::Offset(offset) => {
+                    let Some(event) = local_event.localize_offset(event, *offset) else {
+                        continue;
+                    };
+                    translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                    Some(event)
+                }
                 LocalEventTransform::Local(local) => {
                     let Some(event) = local_event.localize(event, local) else {
                         continue;
@@ -1067,6 +1108,7 @@ impl ResolvedHitRoute {
                     target: &entry.target,
                 }),
                 root_to_local: match &entry.local_transform {
+                    LocalEventTransform::Offset(_) => Some(&translation_matrix),
                     LocalEventTransform::Local(local) => Some(local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 },
@@ -3213,16 +3255,24 @@ impl InteractionDispatchHandle {
                 && cell.hears(event)
                 && !matches!(transform, LocalEventTransform::NonInvertible)
             {
+                let mut translation_matrix = Matrix4::IDENTITY;
                 let heard = match &transform {
+                    LocalEventTransform::Offset(offset) => {
+                        translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                        local_event.localize_offset(event, *offset)
+                    }
                     LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
-                if !matches!(transform, LocalEventTransform::Local(_)) || heard.is_some() {
+                if !transform.is_local() || heard.is_some() {
                     let handler = cell.snapshot();
                     let dispatch = match heard {
                         Some(local) => {
                             let dispatch = PointerDispatch::new(local, event);
                             match &transform {
+                                LocalEventTransform::Offset(_) => {
+                                    dispatch.with_root_to_local(&translation_matrix)
+                                }
                                 LocalEventTransform::Local(matrix) => {
                                     dispatch.with_root_to_local(matrix)
                                 }
@@ -3399,7 +3449,12 @@ impl InteractionDispatchHandle {
         let mut local_event = LocalEvent::default();
         for entry in resolved {
             if let Some((cell, transform, latch)) = entry.pointer {
+                let mut translation_matrix = Matrix4::IDENTITY;
                 let heard = match &transform {
+                    LocalEventTransform::Offset(offset) => {
+                        translation_matrix = Matrix4::translation(offset.dx, offset.dy, 0.0);
+                        local_event.localize_offset(event, *offset)
+                    }
                     LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
@@ -3408,13 +3463,16 @@ impl InteractionDispatchHandle {
                 if !latch.is_closed()
                     && cell.hears(event)
                     && !matches!(transform, LocalEventTransform::NonInvertible)
-                    && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
+                    && (!transform.is_local() || heard.is_some())
                 {
                     let handler = cell.snapshot();
                     let dispatch = match heard {
                         Some(local) => {
                             let dispatch = PointerDispatch::new(local, event);
                             match &transform {
+                                LocalEventTransform::Offset(_) => {
+                                    dispatch.with_root_to_local(&translation_matrix)
+                                }
                                 LocalEventTransform::Local(matrix) => {
                                     dispatch.with_root_to_local(matrix)
                                 }
