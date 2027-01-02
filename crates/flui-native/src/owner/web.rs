@@ -377,15 +377,24 @@ impl std::fmt::Debug for CanvasRef {
 /// What the semantics host does with a field the text input released.
 pub(crate) type FieldRelease = Rc<dyn Fn(&web_sys::HtmlElement)>;
 
-/// The text field a canvas's semantics host mirrors where the tree's focus
-/// is ([`CanvasRef::field`]): the `<input>` or `<textarea>` a screen reader
-/// reads and edits as a native field. While the window's text input serves
-/// the focused store, it edits the store through that element instead of an
-/// editor of its own, and the host leaves the element's value to it.
+/// The text field of a canvas's window that the page holds an element for
+/// ([`CanvasRef::field`]): the semantics host's `<input>` or `<textarea>`
+/// where the tree's focus is, which a screen reader reads and edits as a
+/// native field, or the focused field's `<input>` that the browser may fill
+/// (`text::web::autofill`). While the window's text input serves the focused
+/// store, it edits the store through that element instead of an editor of its
+/// own, and the element's maker leaves its value to it.
 #[derive(Default)]
 pub(crate) struct FocusedField {
     /// The element the semantics host names.
     named: RefCell<Option<web_sys::HtmlElement>>,
+    /// The focused field's element that the browser may fill.
+    filled: RefCell<Option<web_sys::HtmlElement>>,
+    /// The semantics host mirrors the tree: its element, or none, is the
+    /// focused field's.
+    mirrored: Cell<bool>,
+    /// What the browser's fields do once the tree is mirrored.
+    mirroring: RefCell<Option<Rc<dyn Fn()>>>,
     /// The element the text input edits a store through now.
     served: RefCell<Option<web_sys::HtmlElement>>,
     /// What the text input does when the named element changes.
@@ -396,24 +405,66 @@ pub(crate) struct FocusedField {
 }
 
 impl FocusedField {
-    /// The element the semantics host names now.
+    /// The element the focused field is edited through now.
     pub(crate) fn named(&self) -> Option<web_sys::HtmlElement> {
-        self.named.borrow().clone()
+        if self.mirrored.get() {
+            self.named.borrow().clone()
+        } else {
+            self.filled.borrow().clone()
+        }
     }
 
     /// The semantics host's focused field is `element` now, `None` when the
     /// tree's focus is on no mirrored field or the host is gone. The text
     /// input hears of a change with nothing here borrowed.
     pub(crate) fn name(&self, element: Option<&web_sys::HtmlElement>) {
-        let same = match (&*self.named.borrow(), element) {
-            (Some(named), Some(element)) => named.is_same_node(Some(element.as_ref())),
+        self.change(|| *self.named.borrow_mut() = element.cloned());
+    }
+
+    /// The focused field's element that the browser may fill is `element`
+    /// now, `None` when the focused field has none. The text input hears of a
+    /// change as of [`Self::name`]'s.
+    pub(crate) fn name_filled(&self, element: Option<&web_sys::HtmlElement>) {
+        self.change(|| *self.filled.borrow_mut() = element.cloned());
+    }
+
+    /// Another field is focused, whose element is not named yet. The text
+    /// input, which says so, hears nothing.
+    pub(crate) fn forget_filled(&self) {
+        drop(self.filled.take());
+    }
+
+    /// The semantics host mirrors the tree from now on.
+    pub(crate) fn set_mirrored(&self) {
+        self.change(|| self.mirrored.set(true));
+        let mirroring = self.mirroring.borrow().clone();
+        if let Some(mirroring) = mirroring {
+            mirroring();
+        }
+    }
+
+    /// Whether the semantics host mirrors the tree.
+    pub(crate) fn is_mirrored(&self) -> bool {
+        self.mirrored.get()
+    }
+
+    /// Run `mirroring` once the semantics host mirrors the tree; `None` stops
+    /// it.
+    pub(crate) fn on_mirroring(&self, mirroring: Option<Rc<dyn Fn()>>) {
+        *self.mirroring.borrow_mut() = mirroring;
+    }
+
+    fn change(&self, change: impl FnOnce()) {
+        let before = self.named();
+        change();
+        let same = match (before, self.named()) {
+            (Some(before), Some(now)) => before.is_same_node(Some(now.as_ref())),
             (None, None) => true,
             _ => false,
         };
         if same {
             return;
         }
-        *self.named.borrow_mut() = element.cloned();
         let changed = self.changed.borrow().clone();
         if let Some(changed) = changed {
             changed();

@@ -35,6 +35,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
 use flui_interaction::focus::{FocusCause, FocusNode};
+use flui_platform::text::autofill::{AutofillForm, AutofillFormId};
 use flui_semantics::SemanticsRole;
 use flui_view::EventContextError;
 use flui_view::element::ElementKind;
@@ -99,6 +100,11 @@ pub(crate) struct FormInner {
     /// Set while `reset` visits its fields: a field's change notice then
     /// reports `on_changed` but defers autovalidation to the end.
     resetting: Cell<bool>,
+    /// The mounted form as the system that fills its fields knows it, minted
+    /// when a field first asks.
+    autofill_id: Cell<Option<AutofillFormId>>,
+    /// How often the form was saved since it was mounted.
+    saves: Cell<u64>,
 }
 
 /// A typed diagnostic emitted when one [`FormHandle`] is requested by two
@@ -125,6 +131,8 @@ impl Drop for FormAttachment {
         self.inner.fields.borrow_mut().clear();
         self.inner.interacted.set(false);
         self.inner.resetting.set(false);
+        self.inner.autofill_id.set(None);
+        self.inner.saves.set(0);
     }
 }
 
@@ -258,7 +266,9 @@ impl FormHandle {
     }
 
     /// Call every field's `on_saved` with its current value, in registration
-    /// order.
+    /// order. The system then offers to save the user name and the password
+    /// of the form, where its fields name them
+    /// ([`Autofill`](flui_platform::text::store::Autofill)).
     ///
     /// Takes the `&mut EventContext<'_>` of the event callback that saves (a
     /// submit button's press), and hands it to each `on_saved` (ADR-0086 §6):
@@ -275,7 +285,20 @@ impl FormHandle {
         for field in fields {
             field.save(ctx)?;
         }
+        self.inner
+            .saves
+            .set(self.inner.saves.get().saturating_add(1));
         Ok(())
+    }
+
+    /// The form as the system that fills its fields knows it.
+    pub(crate) fn autofill_form(&self) -> AutofillForm {
+        let id = (self.inner.autofill_id.get()).unwrap_or_else(AutofillFormId::mint);
+        self.inner.autofill_id.set(Some(id));
+        AutofillForm {
+            id,
+            submissions: self.inner.saves.get(),
+        }
     }
 
     /// Every field back to its initial value, its error and interaction

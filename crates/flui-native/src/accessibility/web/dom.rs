@@ -507,6 +507,7 @@ impl Page {
             }
         };
         self.editor.set_semantics(Some(&host.element));
+        self.field.set_mirrored();
         let this = self.this.clone();
         self.field
             .on_release(Some(Rc::new(move |element: &HtmlElement| {

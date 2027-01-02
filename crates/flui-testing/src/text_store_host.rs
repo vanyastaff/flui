@@ -2,10 +2,11 @@
 //! place of the Win32 text services.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
+use flui_platform::text::autofill::{AutofillHost, AutofillTarget, FillableField, FillableForm};
 use flui_platform::text::store::{
-    CompositionEnd, SelectionUi, TextStore, TextStoreHost, TextStoreHostError,
+    Autofill, CompositionEnd, SelectionUi, TextStore, TextStoreHost, TextStoreHostError,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -44,6 +45,7 @@ pub struct RecordingTextStoreHost {
     puts_off: Cell<bool>,
     /// The host's one answer for its life.
     selection_ui: SelectionUi,
+    autofill: Rc<RecordingAutofill>,
 }
 
 impl std::fmt::Debug for RecordingTextStoreHost {
@@ -101,6 +103,12 @@ impl RecordingTextStoreHost {
     /// from inside its own call into the store does until that call returns.
     pub fn put_completions_off(&self) {
         self.puts_off.set(true);
+    }
+
+    /// The window's autofill.
+    #[must_use]
+    pub fn recording_autofill(&self) -> &Rc<RecordingAutofill> {
+        &self.autofill
     }
 
     fn enter(&self, call: StoreHostCall) -> Depth<'_> {
@@ -178,5 +186,70 @@ impl TextStoreHost for RecordingTextStoreHost {
     /// the field's by default.
     fn selection_ui(&self) -> SelectionUi {
         self.selection_ui
+    }
+
+    fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+        Some(Rc::clone(&self.autofill) as Rc<dyn AutofillHost>)
+    }
+}
+
+/// The system's autofill as a test plays it: it holds the forms the window
+/// told it of last, and fills their fields.
+#[derive(Default)]
+pub struct RecordingAutofill {
+    target: RefCell<Option<Weak<dyn AutofillTarget>>>,
+    forms: RefCell<Vec<FillableForm>>,
+    told: Cell<usize>,
+}
+
+impl std::fmt::Debug for RecordingAutofill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordingAutofill")
+            .field("forms", &self.forms.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RecordingAutofill {
+    /// The forms the window shows, as it told last.
+    #[must_use]
+    pub fn forms(&self) -> Vec<FillableForm> {
+        self.forms.borrow().clone()
+    }
+
+    /// The first field that may be filled with `content`.
+    #[must_use]
+    pub fn field(&self, content: Autofill) -> Option<FillableField> {
+        (self.forms.borrow().iter())
+            .flat_map(|form| &form.fields)
+            .find(|field| field.content == content)
+            .cloned()
+    }
+
+    /// How often the window told of its forms.
+    #[must_use]
+    pub fn times_told(&self) -> usize {
+        self.told.get()
+    }
+
+    /// Whom fields are filled through; `None` before the window told of a
+    /// form, and once its content is gone.
+    #[must_use]
+    pub fn target(&self) -> Option<Rc<dyn AutofillTarget>> {
+        self.target.borrow().as_ref()?.upgrade()
+    }
+}
+
+impl AutofillHost for RecordingAutofill {
+    fn set_target(&self, target: Option<Weak<dyn AutofillTarget>>) {
+        if target.is_none() {
+            self.forms.borrow_mut().clear();
+        }
+        *self.target.borrow_mut() = target;
+    }
+
+    fn show_forms(&self, forms: &[FillableForm]) {
+        self.told.set(self.told.get() + 1);
+        *self.forms.borrow_mut() = forms.to_vec();
     }
 }

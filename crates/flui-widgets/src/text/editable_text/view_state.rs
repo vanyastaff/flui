@@ -296,6 +296,8 @@ impl EditableTextState {
             platform_selection: Rc::clone(&self.platform_selection),
         });
         self.follow_handle_scope(ctx);
+        self.autofill.follow_form(ctx);
+        self.follow_autofill();
 
         let (position, position_registration) =
             crate::__private::install_position(&self.focus_node, &self.anchor, ctx);
@@ -572,6 +574,7 @@ impl ViewState<EditableText> for EditableTextState {
         }
         // Last, behind every other change: the request runs focus listeners.
         self.autofocus = new_view.autofocus;
+        calls.run(|| self.follow_autofill());
         calls.run(|| self.try_autofocus());
         calls.resume();
     }
@@ -595,6 +598,7 @@ impl ViewState<EditableText> for EditableTextState {
         }
         self.record_action_chain(ctx);
         self.follow_handle_scope(ctx);
+        self.autofill.follow_form(ctx);
     }
 
     fn build(&self, view: &EditableText, ctx: &dyn BuildContext) -> impl IntoView {
@@ -791,6 +795,7 @@ impl ViewState<EditableText> for EditableTextState {
         // The touch handles leave the overlay, and the long press its arena.
         self.long_press.dispose();
         self.drag_claim.dispose();
+        calls.run(|| self.autofill.withdraw());
         let handles = Rc::clone(&self.touch_handles);
         calls.run(|| {
             let mut failure = FirstPanic::new();

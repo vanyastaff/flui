@@ -21,6 +21,7 @@ use std::rc::Rc;
 use flui_foundation::IdMint;
 use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::FirstPanic;
+use flui_platform::text::autofill::AutofillHost;
 use flui_platform::text::store::{
     CommitGate, Composition, CompositionEnd, EditCommand, LockGrant, LockKind, LockOutcome,
     LockTiming, OwnerCalls, PointMode, PressTarget, RangeRect, Selection, SelectionUi, StandIn,
@@ -161,6 +162,11 @@ impl TextStoreHost for JournaledHost {
 
     fn selection_ui(&self) -> SelectionUi {
         self.inner.selection_ui()
+    }
+
+    /// What the system fills is not recorded: it is a saved secret.
+    fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+        self.inner.autofill()
     }
 }
 

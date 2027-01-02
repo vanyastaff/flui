@@ -404,6 +404,7 @@ web-sys = { version = "0.3", features = [
     "TextMetrics",
     "HtmlElement",
     # The semantics host's range inputs
+    "HtmlFormElement",
     "HtmlInputElement",
     # The page's selection in the semantics host's static text
     "Selection",

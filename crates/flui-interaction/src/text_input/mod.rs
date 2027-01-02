@@ -76,6 +76,7 @@ use flui_platform::text::store::{
 use crate::close::{CloseMode, ClosePanic, CloseTombstone};
 
 mod arbiter;
+mod autofill;
 mod clipboard;
 mod composition_ledger;
 mod generation;
@@ -84,6 +85,7 @@ mod shared_read;
 mod written;
 
 pub use arbiter::LockArbiter;
+pub use autofill::{AutofillOffer, AutofillSource};
 pub use clipboard::{ClipboardBackend, ClipboardCapability, ClipboardHandle};
 pub use composition_ledger::{CompositionLedger, committed_text};
 pub use generation::EditGeneration;
@@ -553,6 +555,8 @@ pub struct TextInputOwner {
     /// store.
     gate: CommitGate,
     state: RefCell<OwnerState>,
+    /// The fields the system may fill, focused or not.
+    autofill: autofill::AutofillOffers,
     /// This owner, for the observer a push platform's field reports its
     /// status changes through.
     this: Weak<Self>,
@@ -569,6 +573,7 @@ impl TextInputOwner {
             host_depth: Cell::new(0),
             serving: Cell::new(0),
             gate: CommitGate::new(),
+            autofill: autofill::AutofillOffers::default(),
             state: RefCell::new(OwnerState {
                 lifecycle: OwnerLifecycle::Open,
                 active: None,
@@ -1468,6 +1473,7 @@ impl TextInputOwner {
         self.apply_host_ops(&mut calls, HostTurn::Own);
         let ran = self.run_store_grants(&mut calls);
         self.forget_what_ended(&mut calls);
+        self.tell_autofill(&mut calls);
         calls.resume();
         ran
     }
@@ -1701,6 +1707,7 @@ impl TextInputOwner {
             }
             TextInputBackend::Pull(host) => {
                 self.close_host(&**host, host_ops, put_off, host_focused, &mut failure);
+                self.close_autofill(&**host, &mut failure);
             }
             _ => {}
         }
@@ -1948,6 +1955,9 @@ impl Drop for TextInputOwner {
                 close_host_call(&self.gate, &mut failure, || host.focus_store(None));
             }
             _ => {}
+        }
+        if let TextInputBackend::Pull(host) = &backend {
+            self.close_autofill(&**host, &mut failure);
         }
         close_retire(&self.gate, &mut failure, backend);
         if let Some(active) = active {

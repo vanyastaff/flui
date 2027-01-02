@@ -57,6 +57,8 @@ mod animated_list;
 mod animated_rest;
 #[path = "animated_size.rs"]
 mod animated_size;
+#[path = "autofill.rs"]
+mod autofill;
 #[path = "back_gesture.rs"]
 mod back_gesture;
 mod back_order;

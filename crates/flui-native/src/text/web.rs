@@ -59,6 +59,19 @@ pub(crate) mod ime {
         }
     }
 
+    /// The `autocomplete` token that asks for `content`.
+    #[must_use]
+    pub(crate) const fn autofill_token(content: Autofill) -> &'static str {
+        match content {
+            Autofill::Username => "username",
+            Autofill::CurrentPassword => "current-password",
+            Autofill::NewPassword => "new-password",
+            Autofill::OneTimeCode => "one-time-code",
+            // A content added later has no token here.
+            _ => "off",
+        }
+    }
+
     /// The `autocomplete` an editor of a field of `status` gives the browser.
     /// The hidden editor in the text-input host offers nothing to fill, and a
     /// protected one tells a password manager it is no login field. The
@@ -76,11 +89,9 @@ pub(crate) mod ime {
             };
         }
         match (status.text_input.autofill, status.protected) {
-            (Some(Autofill::Username), _) => "username",
-            (Some(Autofill::NewPassword), _) => "new-password",
-            (Some(Autofill::OneTimeCode), _) => "one-time-code",
-            // An existing password, asked for or a protected field's.
-            (Some(Autofill::CurrentPassword), _) | (_, true) => "current-password",
+            (Some(content), _) => autofill_token(content),
+            // An existing password.
+            (None, true) => "current-password",
             _ => match status.text_input.purpose {
                 TextInputPurpose::Email => "email",
                 TextInputPurpose::Url => "url",
@@ -414,6 +425,9 @@ pub(crate) mod ime {
 }
 
 #[cfg(target_arch = "wasm32")]
+mod autofill;
+
+#[cfg(target_arch = "wasm32")]
 mod input {
     //! The web window's text input: the field's `TextStore` (ADR-0090) served
     //! to the browser's input method through an `EditContext` on the canvas
@@ -509,6 +523,7 @@ mod input {
     use std::rc::{Rc, Weak};
 
     use flui_platform::input::keyboard::{KeyPress, KeyState};
+    use flui_platform::text::autofill::AutofillHost;
     use flui_platform::text::store::{
         CompositionEnd, LockGrant, LockTiming, Selection, TextChange, TextStore, TextStoreEdit,
         TextStoreHost, TextStoreHostError, TextStoreObserver, TextStoreStatus,
@@ -516,6 +531,7 @@ mod input {
     };
     use wasm_bindgen::{JsCast, prelude::*};
 
+    use super::autofill::WebAutofill;
     use super::ime::{
         FieldValue, autocapitalize, autocomplete, composition_end, correction, enter_key_hint,
         field_change, field_edit, input_mode, range, text_update,
@@ -775,6 +791,8 @@ mod input {
         /// The canvas's `pointerdown` and `pointerup` listeners that serve the
         /// tap rule (see the module doc); dropped when the window closes.
         gesture: RefCell<Vec<CanvasListener>>,
+        /// The inputs of the fields the browser may fill.
+        autofill: Rc<WebAutofill>,
         this: Weak<Self>,
     }
 
@@ -825,7 +843,7 @@ mod input {
 
     /// Focus `element` without scrolling the page to it: the host places its
     /// editors itself, and a scroll would move the canvas under the user.
-    fn focus_unscrolled(element: &web_sys::HtmlElement) {
+    pub(super) fn focus_unscrolled(element: &web_sys::HtmlElement) {
         let options = web_sys::FocusOptions::new();
         options.set_prevent_scroll(true);
         let _ = element.focus_with_options(&options);
@@ -870,8 +888,10 @@ mod input {
                 taps: Cell::new(Some(0)),
                 provisional: Cell::new(None),
                 gesture: RefCell::default(),
+                autofill: WebAutofill::new(window),
                 this: this.clone(),
             });
+            input.editor.set(Some(&input.text_host));
             let this = Rc::downgrade(&input);
             input.field.on_change(Some(Rc::new(move || {
                 if let Some(this) = this.upgrade() {
@@ -891,6 +911,7 @@ mod input {
         fn retire(&self) {
             self.retired.set(true);
             self.field.on_change(None);
+            self.autofill.retire();
             drop(std::mem::take(&mut *self.gesture.borrow_mut()));
             self.provisional.set(None);
             mirror_host::retire(self);
@@ -899,9 +920,9 @@ mod input {
                 if self.page_focus_is(hidden.as_ref()) {
                     focus_unscrolled(self.canvas.as_ref());
                 }
-                self.editor.set(None);
                 hidden.remove();
             }
+            self.editor.set(None);
         }
 
         /// The canvas's listeners for the tap rule: where a touch or pen
@@ -1001,11 +1022,10 @@ mod input {
                 .as_ref()
                 .map(|attached| Rc::clone(&attached.surface));
             match served.as_deref() {
+                // The semantics host's field is the element the tap focused.
                 Some(Surface::Editor {
-                    element,
-                    hidden: true,
-                    ..
-                }) => {
+                    element, hidden, ..
+                }) if *hidden || self.autofill.is_field(element.html()) => {
                     if self.field_contains(at) {
                         self.reopen(element.html());
                     }
@@ -1097,7 +1117,6 @@ mod input {
             let element = self.hidden_editor()?;
             set_hidden_state(&element, None);
             self.text_host.append_child(&element)?;
-            self.editor.set(Some(element.as_ref()));
             *self.hidden.borrow_mut() = Some(element.clone());
             Ok(element)
         }
@@ -1295,10 +1314,17 @@ mod input {
                         set_hidden_state(&hidden, None);
                     }
                 }
-                // The field is the host's, its focus too: only the hints go.
+                // The field is the semantics host's, its focus too: only
+                // the hints go. An input of the page's form keeps them, as
+                // what the browser knows the field by.
                 Surface::Editor { element, .. } => {
                     self.field.serve(None);
-                    for name in EDITOR_HINTS {
+                    let hints = if self.autofill.is_field(element.html()) {
+                        &[][..]
+                    } else {
+                        &EDITOR_HINTS[..]
+                    };
+                    for name in hints {
                         let _ = element.html().remove_attribute(name);
                     }
                 }
@@ -1532,6 +1558,10 @@ mod input {
             if !hidden {
                 set_editor_hints(element.html(), &store.status(), true)?;
             }
+            let filled = (!hidden)
+                .then(|| self.autofill.text_of(element.html()))
+                .flatten();
+            let text = filled.as_deref().unwrap_or(text);
             let shown = element.show(text);
             element.select(&shown, selection);
             let target: &web_sys::EventTarget = element.html().as_ref();
@@ -1613,7 +1643,6 @@ mod input {
                 if !self.text_host.contains(Some(html)) {
                     self.text_host.append_child(element.html())?;
                 }
-                self.editor.set(Some(element.html()));
             } else {
                 self.field.serve(Some(element.html()));
             }
@@ -1703,6 +1732,7 @@ mod input {
                 Surface::Editor {
                     element, mirror, ..
                 } => {
+                    let text = self.autofill.text_of(element.html()).unwrap_or(text);
                     let shown = element.show(&text);
                     element.select(&shown, selection);
                     *mirror.borrow_mut() = shown;
@@ -2047,6 +2077,15 @@ mod input {
 
     impl TextStoreHost for WebTextInput {
         fn focus_store(&self, store: Option<Rc<dyn TextStore>>) {
+            let kept = match (&store, self.focused()) {
+                (Some(store), Some(focused)) => Rc::ptr_eq(store, &focused),
+                _ => false,
+            };
+            // The input of the field before is not this field's: the window
+            // names the new one once it told its fields.
+            if !kept {
+                self.field.forget_filled();
+            }
             mirror_host::focus(self, store);
         }
 
@@ -2062,6 +2101,10 @@ mod input {
         /// own handler, inside the user gesture the browser requires; a
         /// field's tap, recognised later, asks nothing more.
         fn show_keyboard(&self, _: &Rc<dyn TextStore>) {}
+
+        fn autofill(&self) -> Option<Rc<dyn AutofillHost>> {
+            Some(Rc::clone(&self.autofill) as Rc<dyn AutofillHost>)
+        }
     }
 
     /// What the store tells the browser's surface when the application changes
