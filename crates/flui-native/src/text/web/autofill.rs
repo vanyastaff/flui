@@ -507,6 +507,11 @@ impl WebAutofill {
     /// The input has the page's focus: from a press, from the window, or
     /// from a password manager that is about to fill it.
     fn focus_came(&self, field: &FieldInput, event: &web_sys::Event) {
+        // Chromium sends the event alone, with no focus, around a saved text it
+        // puts in on its own: that moves nobody's focus.
+        if !self.has_page_focus(&field.element) {
+            return;
+        }
         self.focus_crossed(field, event);
         let mirrored = self.field.is_mirrored();
         if self.focused.get() == Some(field.id) && !mirrored {
