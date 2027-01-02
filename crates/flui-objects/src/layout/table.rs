@@ -22,7 +22,6 @@ use smallvec::SmallVec;
 use super::column_content::{ColumnContent, ContentWidths, shared_extent};
 use super::cross_extent::CrossExtent;
 use super::tracks::{self, TrackExtents, TrackSize};
-use crate::decoration_paint::paint_decoration;
 
 /// How many cells of a row are laid out without an allocation.
 const INLINE_CELLS: usize = 16;
@@ -83,7 +82,7 @@ pub struct RenderTable {
     #[affects(paint)]
     line_below: bool,
     #[affects(paint)]
-    row_decorations: Vec<Option<BoxDecoration>>,
+    row_decorations: Vec<Option<crate::decoration_paint::StoredDecoration>>,
     /// Which row of a longer table the one row is, counted from one.
     #[affects(semantics)]
     row_index: Option<NonZeroUsize>,
@@ -158,7 +157,10 @@ impl RenderTable {
     /// The same table, with the decoration of each row drawn under its cells.
     #[must_use]
     pub fn with_row_decorations(mut self, row_decorations: Vec<Option<BoxDecoration>>) -> Self {
-        self.row_decorations = row_decorations;
+        self.row_decorations = row_decorations
+            .into_iter()
+            .map(|d| d.map(crate::decoration_paint::StoredDecoration::from))
+            .collect();
         self
     }
 
@@ -376,13 +378,7 @@ fn paint(
     for (row, decoration) in lines.rows.windows(2).zip(&table.row_decorations) {
         if let Some(decoration) = decoration {
             let area = Rect::from_ltrb(0.0, row[0], lines.width, row[1]);
-            paint_decoration(
-                ctx,
-                decoration,
-                None,
-                area,
-                DecorationPaintOptions::default(),
-            );
+            decoration.paint(ctx, None, area, DecorationPaintOptions::default());
         }
     }
     ctx.paint_children();

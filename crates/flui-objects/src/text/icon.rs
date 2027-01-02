@@ -40,6 +40,9 @@ pub struct RenderIcon {
     live_color: LiveColor,
     opacity: f64,
     resolved_side: Option<TextResolvedSize>,
+    /// `(glyph, side.to_bits())` currently installed in `painter`, so relayouts
+    /// at an unchanged side skip cloning `TextStyle` and rebuilding `TextSpan`.
+    applied_span: Option<(Option<char>, u64)>,
 }
 
 impl RenderIcon {
@@ -64,6 +67,7 @@ impl RenderIcon {
             live_color: LiveColor::default(),
             opacity: 1.0,
             resolved_side: None,
+            applied_span: None,
         }
     }
 
@@ -158,15 +162,18 @@ impl RenderIcon {
         self.glyph = glyph;
         self.style = style;
         self.weight_adjustment = weight_adjustment;
+        self.applied_span = None;
         let laid_out = self.resolved_side.as_ref().map(TextResolvedSize::value);
         let Some(side) = laid_out.filter(|_| shapes_alike) else {
             return RenderUpdateImpact::LAYOUT;
         };
-        match self.painter.set_text(self.glyph_span(side)) {
+        let impact = match self.painter.set_text(self.glyph_span(side)) {
             Invalidation::None => RenderUpdateImpact::NONE,
             Invalidation::Paint => RenderUpdateImpact::PAINT,
             Invalidation::Layout => RenderUpdateImpact::LAYOUT,
-        }
+        };
+        self.applied_span = Some((self.glyph, side.to_bits()));
+        impact
     }
 
     fn resolve_side(&self, text: &TextContextMut<'_>) -> RenderResult<Option<TextResolvedSize>> {
@@ -199,7 +206,7 @@ impl RenderIcon {
     fn glyph_span(&self, side: f64) -> Option<InlineSpan> {
         self.glyph.map(|glyph| {
             let style = self.style.clone().with_font_size(side);
-            TextSpan::styled(glyph.to_string(), style).into()
+            TextSpan::styled(flui_painting::typography::SharedText::from(glyph), style).into()
         })
     }
 
@@ -282,7 +289,11 @@ impl RenderBox for RenderIcon {
         let resolved_side = self.resolve_side(&text)?;
         let side = resolved_side.as_ref().map_or(0.0, TextResolvedSize::value);
         let size = constraints.constrain(Size::new(side, side));
-        self.painter.set_text(self.glyph_span(side));
+        let span_key = (self.glyph, side.to_bits());
+        if self.applied_span != Some(span_key) {
+            self.painter.set_text(self.glyph_span(side));
+            self.applied_span = Some(span_key);
+        }
         self.painter
             .set_font_weight_adjustment(self.weight_adjustment);
         if self.glyph.is_some() {

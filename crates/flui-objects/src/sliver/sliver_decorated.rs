@@ -45,7 +45,7 @@ use flui_rendering::layout::{Hooks, Kept, LaidOutNode, Render, RenderConfig, Thr
 
 use super::kept_place;
 use super::max_paint_rect::MaxPaintRect;
-use crate::decoration_paint::paint_decoration;
+use crate::decoration_paint::StoredDecoration;
 use crate::decoration_position::DecorationPosition;
 
 /// A sliver that paints a [`BoxDecoration`] over everything its sliver child can paint: see the
@@ -53,17 +53,19 @@ use crate::decoration_position::DecorationPosition;
 #[derive(Debug, Clone, RenderConfig)]
 pub struct RenderDecoratedSliver {
     #[affects(paint)]
-    decoration: BoxDecoration,
+    decoration: StoredDecoration,
     #[affects(paint)]
     position: DecorationPosition,
 }
 
+const _: () = assert!(std::mem::size_of::<RenderDecoratedSliver>() <= 32);
+
 impl RenderDecoratedSliver {
     /// A sliver that paints `decoration` behind its child.
     #[must_use]
-    pub const fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: BoxDecoration) -> Self {
         Self {
-            decoration,
+            decoration: StoredDecoration::from(decoration),
             position: DecorationPosition::Background,
         }
     }
@@ -82,14 +84,12 @@ impl Inspect for RenderDecoratedSliver {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
+        let dec = self.decoration.to_cow();
         #[expect(
             deprecated,
             reason = "BoxDecoration is a composite with no typed value"
         )]
-        out.value(
-            "decoration",
-            Value::Debug(DebugField::new(&self.decoration)),
-        );
+        out.value("decoration", Value::Debug(DebugField::new(&*dec)));
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);
     }
@@ -113,7 +113,7 @@ impl Render for RenderDecoratedSliver {
             }
             if let Some(rect) = decorated(laid_out_node) {
                 let options = DecorationPaintOptions::default();
-                paint_decoration(ctx, &node.decoration, None, rect, options);
+                node.decoration.paint(ctx, None, rect, options);
             }
             if node.position == DecorationPosition::Background {
                 ctx.paint_child();

@@ -109,6 +109,18 @@ impl From<Arc<str>> for SharedText {
     }
 }
 
+impl From<SmolStr> for SharedText {
+    fn from(text: SmolStr) -> Self {
+        Self(text)
+    }
+}
+
+impl From<SharedText> for SmolStr {
+    fn from(text: SharedText) -> Self {
+        text.0
+    }
+}
+
 impl PartialEq<str> for SharedText {
     fn eq(&self, other: &str) -> bool {
         *self.0 == *other

@@ -1,5 +1,8 @@
 //! What a paragraph holds for its links and its selection.
 
+use std::cell::RefCell;
+use std::ops::Range;
+
 use flui_painting::styling::Color;
 use flui_semantics::SemanticsAnchor;
 
@@ -7,6 +10,24 @@ use super::super::leaders::TextLeaders;
 use super::cut::ToldOfCut;
 use super::links::{ShownLinksListener, SpanRuns, TextLinkFocus, TextLinkRoute};
 use crate::SubtreeAnchor;
+
+/// Anchor and one-shot run-range memoization for a selectable paragraph, boxed
+/// so `Interaction::NONE` remains static-promotable (`Freeze`) and non-selectable
+/// interactions pay only 8 bytes.
+#[derive(Debug)]
+pub(super) struct SelectableParagraph {
+    pub(super) anchor: SemanticsAnchor,
+    pub(super) last_run_ranges: RefCell<Option<Vec<Range<usize>>>>,
+}
+
+impl SelectableParagraph {
+    pub(super) const fn new(anchor: SemanticsAnchor) -> Self {
+        Self {
+            anchor,
+            last_run_ranges: RefCell::new(None),
+        }
+    }
+}
 
 /// What answers the links of a paragraph, shows its selection and names it. Most text has none, so a
 /// paragraph holds this behind a pointer, made when a field is first set and kept from then on.
@@ -31,7 +52,7 @@ pub(super) struct Interaction {
     pub(super) cut_listener: Option<ToldOfCut>,
     /// The anchor a selection area registered this text under, while it is
     /// selectable: it then publishes its runs (ADR-0214).
-    pub(super) selectable: Option<SemanticsAnchor>,
+    pub(super) selectable: Option<Box<SelectableParagraph>>,
     /// The bytes of the text to highlight as selected, if any.
     pub(super) selection: Option<std::ops::Range<usize>>,
     /// The highlight behind the selected glyphs.

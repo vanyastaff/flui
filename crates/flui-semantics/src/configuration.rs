@@ -954,6 +954,13 @@ impl SemanticsConfiguration {
         self.mark_annotated();
     }
 
+    /// Sets the label from a shared text handle without copying an already
+    /// reference-counted buffer.
+    pub fn set_shared_label(&mut self, label: impl Into<SmolStr>) {
+        self.attributes.label = Some(label.into());
+        self.mark_annotated();
+    }
+
     /// Returns the label.
     #[inline]
     pub fn label(&self) -> Option<&str> {
@@ -963,6 +970,13 @@ impl SemanticsConfiguration {
     /// Sets the value.
     pub fn set_value(&mut self, value: impl AsRef<str>) {
         self.attributes.value = Some(SmolStr::new(value));
+        self.mark_annotated();
+    }
+
+    /// Sets the value from a shared text handle without copying an already
+    /// reference-counted buffer.
+    pub fn set_shared_value(&mut self, value: impl Into<SmolStr>) {
+        self.attributes.value = Some(value.into());
         self.mark_annotated();
     }
 
