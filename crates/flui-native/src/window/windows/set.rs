@@ -59,6 +59,8 @@ pub struct WindowSet {
     pub(crate) dpi: Win32Dpi,
     /// Shared DirectComposition worker multiplexing all window and popup trees of this set.
     pub(crate) layers: std::sync::Arc<super::layers::LayerComposer>,
+    /// Windows 11 Dynamic Refresh Rate boost controller shared across this set's windows.
+    pub(super) boost: super::compositor_boost::CompositorBoostController,
     /// Application identifier stamped onto unpackaged top-level windows, when given at host start.
     pub(super) app_id: Option<flui_foundation::AppId>,
     /// Why the machine's display tells no window when its frames reached the
@@ -127,6 +129,7 @@ impl WindowSet {
             material: material::gate(build),
             dpi: Win32Dpi::for_build(build),
             layers: super::layers::LayerComposer::new(),
+            boost: super::compositor_boost::CompositorBoostController::for_build(build),
             app_id,
             presentation: presentation_absence(&display_adapters()),
             system_scale_streak: std::cell::Cell::default(),
@@ -165,6 +168,7 @@ impl std::fmt::Debug for WindowSet {
             .field("material", &self.material)
             .field("dpi", &self.dpi)
             .field("layers", &self.layers)
+            .field("boost", &self.boost)
             .field("app_id", &self.app_id)
             .field("presentation", &self.presentation)
             .field("system_scale_streak", &self.system_scale_streak.get())
@@ -224,6 +228,9 @@ impl ClassWindows for WindowSet {
     }
 
     fn first_frame_hold(&self, held: &[HeldPaint]) -> Option<FrameHold> {
+        if held.is_empty() {
+            self.boost.on_idle(Instant::now());
+        }
         self.open
             .walk()
             .map(|window| {

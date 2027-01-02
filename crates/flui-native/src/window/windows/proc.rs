@@ -1109,6 +1109,9 @@ impl WindowProc {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
                         ctx.in_size_move.set(true);
+                        if let Some(windows) = ctx.windows.upgrade() {
+                            windows.boost.begin_hold();
+                        }
                         ctx.start_drag();
                         ctx.enter_modal_loop(hwnd);
                     }
@@ -1120,6 +1123,9 @@ impl WindowProc {
                         ctx.exit_modal_loop();
                         ctx.in_size_move.set(false);
                         ctx.live_resize.set(false);
+                        if let Some(windows) = ctx.windows.upgrade() {
+                            windows.boost.end_hold(web_time::Instant::now());
+                        }
                         ctx.end_drag(hwnd);
                         ctx.step(hwnd, WindowStep::SizeMoveEnded);
                         // The snapshot ends the user's placement here: the next
