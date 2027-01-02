@@ -76,6 +76,25 @@ fn open(
     Ok(Some(Key(key)))
 }
 
+/// Upper bound on a registry string value read during association lookup or
+/// cleanup (`64 KiB`), preventing unbounded allocation from untrusted registry
+/// sizes.
+const MAX_REGISTRY_VALUE_BYTES: u32 = 64 * 1024;
+
+/// Convert a registry byte size to UTF-16 code units, refusing values above
+/// [`MAX_REGISTRY_VALUE_BYTES`].
+fn checked_utf16_units(byte_len: u32) -> std::io::Result<usize> {
+    if byte_len > MAX_REGISTRY_VALUE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "registry string value of {byte_len} bytes exceeds {MAX_REGISTRY_VALUE_BYTES}-byte bound"
+            ),
+        ));
+    }
+    Ok((byte_len as usize).div_ceil(2))
+}
+
 /// The string value `name` (`""` for the default) of `subkey` (`""` for
 /// `key` itself); `None` when it is absent.
 fn string(key: &Key, subkey: &str, name: &str) -> std::io::Result<Option<String>> {
@@ -113,7 +132,15 @@ fn string(key: &Key, subkey: &str, name: &str) -> std::io::Result<Option<String>
             return Ok(None);
         }
         checked(status)?;
-        let mut units = vec![0_u16; (size as usize).div_ceil(2)];
+        let unit_count = checked_utf16_units(size)?;
+        let mut units = Vec::new();
+        units.try_reserve_exact(unit_count).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "could not reserve registry string buffer",
+            )
+        })?;
+        units.resize(unit_count, 0_u16);
         let mut written = size;
         // SAFETY: as above; `units` holds `size` bytes, the capacity `written`
         // states, and `RRF_RT_REG_SZ` admits only a string, which the call
@@ -347,4 +374,25 @@ impl Classes for UserClasses {
 /// answers `APPMODEL_ERROR_NO_PACKAGE` for one without.
 pub(super) fn runs_packaged() -> bool {
     crate::owner::windows::runs_packaged()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::{MAX_REGISTRY_VALUE_BYTES, checked_utf16_units};
+
+    #[test]
+    fn checked_utf16_units_bounds_untrusted_registry_sizes() {
+        assert_eq!(checked_utf16_units(0).expect("0 bytes"), 0);
+        assert_eq!(checked_utf16_units(1).expect("1 byte"), 1);
+        assert_eq!(
+            checked_utf16_units(MAX_REGISTRY_VALUE_BYTES).expect("exact bound"),
+            (MAX_REGISTRY_VALUE_BYTES as usize) / 2
+        );
+        for oversized in [MAX_REGISTRY_VALUE_BYTES + 1, u32::MAX] {
+            let err = checked_utf16_units(oversized).expect_err("oversized must refuse");
+            assert_eq!(err.kind(), ErrorKind::InvalidData, "size={oversized}");
+        }
+    }
 }
