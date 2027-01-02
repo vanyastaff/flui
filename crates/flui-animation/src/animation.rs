@@ -212,7 +212,7 @@ pub(crate) use flui_foundation::panic::PanicRecovery as Retirement;
 pub(crate) struct ParentLinks {
     pub(crate) parent: Terminal<Rc<dyn Animation<f64>>>,
     pub(crate) channels: Channels,
-    value_sub: Terminal<Rc<ParentSubscription>>,
+    value_sub: Terminal<flui_foundation::Subscription>,
     status_sub: Terminal<flui_foundation::Subscription>,
 }
 
@@ -223,7 +223,7 @@ impl ParentLinks {
     ) -> Rc<Self> {
         let parent = Terminal::new(parent);
         let channels = Channels::new();
-        let value_sub = link_parent(&parent, channels.values());
+        let value_sub = link_parent_subscription(&parent, channels.values());
         let status_sub = link_parent_status(&parent, channels.statuses(), map);
         Rc::new(Self {
             parent,
@@ -263,16 +263,32 @@ impl Drop for ParentLinks {
         let value_sub = self.value_sub.withdraw();
         let status_sub = self.status_sub.withdraw();
         let disposed = channels.dispose();
-        value_sub.detach(&mut recovery.scope());
+        value_sub
+            .into_inner()
+            .detach_with_recovery(&mut recovery.scope());
         status_sub
             .into_inner()
             .detach_with_recovery(&mut recovery.scope());
         disposed.retire_values_first(&mut recovery.scope());
-        recovery.retire(value_sub);
         recovery.retire(parent);
         recovery.retire(channels);
         recovery.finish();
     }
+}
+
+fn link_parent_subscription<T>(
+    parent: &Rc<dyn Animation<T>>,
+    notifier: &Rc<ChangeNotifier>,
+) -> flui_foundation::Subscription
+where
+    T: Clone + 'static,
+{
+    let weak = Rc::downgrade(notifier);
+    parent.listen_with_recovery(Rc::new(move |recovery| {
+        if let Some(notifier) = weak.upgrade() {
+            notifier.notify_listeners_with_recovery(recovery);
+        }
+    }))
 }
 
 /// Subscribe `notifier` to re-emit whenever `parent`'s value changes, returning
@@ -288,13 +304,7 @@ pub(crate) fn link_parent<T>(
 where
     T: Clone + 'static,
 {
-    let weak = Rc::downgrade(notifier);
-    let subscription = parent.listen_with_recovery(Rc::new(move |recovery| {
-        if let Some(notifier) = weak.upgrade() {
-            notifier.notify_listeners_with_recovery(recovery);
-        }
-    }));
-    ParentSubscription::new(subscription)
+    ParentSubscription::new(link_parent_subscription(parent, notifier))
 }
 
 /// Status listeners belong to the wrapper; its parent holds only a weak relay.

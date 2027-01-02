@@ -83,7 +83,7 @@ impl Listenable for AnimationController {
             return flui_foundation::Subscription::inert();
         }
         drop(inner);
-        self.notifier.listen(callback.take())
+        self.inner.notifier().listen(callback.take())
     }
     fn listen_with_recovery(
         &self,
@@ -104,6 +104,6 @@ impl Listenable for AnimationController {
             return flui_foundation::Subscription::inert();
         }
         drop(inner);
-        self.notifier.listen_with_recovery(relay.take())
+        self.inner.notifier().listen_with_recovery(relay.take())
     }
 }

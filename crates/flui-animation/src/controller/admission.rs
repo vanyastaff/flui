@@ -16,7 +16,7 @@ impl AnimationController {
             .ok()
             .map(|inner| inner.diagnostics.trace());
         Subject {
-            origin: &self.origin,
+            origin: self.inner.origin(),
             #[cfg(feature = "diagnostics")]
             span: trace.and_then(|trace| trace.span().cloned()),
         }

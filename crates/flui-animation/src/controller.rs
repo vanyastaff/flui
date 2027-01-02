@@ -212,6 +212,46 @@ pub(crate) enum RunStart {
     },
 }
 
+/// Shared heap allocation holding controller state, listeners, and creation origin.
+struct ControllerShared {
+    inner: RefCell<AnimationControllerInner>,
+    notifier: ChangeNotifier,
+    /// The debug label and creation site, fixed at construction; read by
+    /// diagnostics without borrowing the state.
+    origin: ControllerOrigin,
+}
+
+/// Thin pointer wrapper over [`ControllerShared`] dereferencing to controller state.
+#[repr(transparent)]
+#[derive(Clone)]
+struct ControllerHandle(Rc<ControllerShared>);
+
+impl ControllerHandle {
+    #[inline]
+    fn rc(&self) -> &Rc<ControllerShared> {
+        &self.0
+    }
+
+    #[inline]
+    fn notifier(&self) -> &ChangeNotifier {
+        &self.0.notifier
+    }
+
+    #[inline]
+    fn origin(&self) -> &ControllerOrigin {
+        &self.0.origin
+    }
+}
+
+impl std::ops::Deref for ControllerHandle {
+    type Target = RefCell<AnimationControllerInner>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0.inner
+    }
+}
+
 /// Controls an animation, driving it forward/backward.
 ///
 /// `AnimationController` is a **PERSISTENT OBJECT** that survives widget rebuilds.
@@ -255,12 +295,10 @@ pub(crate) enum RunStart {
 /// ```
 #[derive(Clone)]
 pub struct AnimationController {
-    inner: Rc<RefCell<AnimationControllerInner>>,
-    notifier: Rc<ChangeNotifier>,
-    /// The debug label and creation site, fixed at construction; read by
-    /// diagnostics without borrowing the state.
-    origin: Rc<ControllerOrigin>,
+    inner: ControllerHandle,
 }
+
+const _: () = assert!(std::mem::size_of::<AnimationController>() == std::mem::size_of::<usize>());
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClockBinding {
@@ -549,7 +587,7 @@ impl AnimationController {
         behavior: crate::AnimationBehavior,
         origin: ControllerOrigin,
     ) -> Self {
-        let notifier = Rc::new(ChangeNotifier::new());
+        let notifier = ChangeNotifier::new();
 
         let mut inner = AnimationControllerInner {
             value: initial_value,
@@ -598,9 +636,11 @@ impl AnimationController {
         diagnostics::ControllerDiagnostics::initialize(&mut inner);
 
         Self {
-            inner: Rc::new(RefCell::new(inner)),
-            notifier,
-            origin: Rc::new(origin),
+            inner: ControllerHandle(Rc::new(ControllerShared {
+                inner: RefCell::new(inner),
+                notifier,
+                origin,
+            })),
         }
     }
 
@@ -1060,7 +1100,8 @@ impl AnimationController {
             .extend(inner.status_channel.dispose_and_take_callbacks());
         inner.disposed = true;
         retired.value_callbacks.extend(
-            self.notifier
+            self.inner
+                .notifier()
                 .dispose_and_take_listeners()
                 .into_iter()
                 .map(Opaque::new),
@@ -1217,7 +1258,7 @@ impl AnimationController {
 
     /// The debug label this controller was built with, if any.
     pub(crate) fn debug_label(&self) -> Option<&str> {
-        self.origin.label.as_deref()
+        self.inner.origin().label.as_deref()
     }
 
     fn deliver_transition_with_recovery(
@@ -1465,9 +1506,11 @@ impl Animation<f64> for AnimationController {
             flui_foundation::Subscription::inert,
             |id| {
                 flui_foundation::Subscription::for_source(
-                    &self.inner,
+                    self.inner.rc(),
                     id,
-                    Self::withdraw_status_listener,
+                    |shared, id, recovery| {
+                        Self::withdraw_status_listener(&shared.inner, id, recovery)
+                    },
                 )
             },
         )
@@ -1485,10 +1528,10 @@ impl fmt::Debug for AnimationController {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let inner = self.inner.borrow();
         let mut debug = f.debug_struct("AnimationController");
-        if let Some(label) = &self.origin.label {
+        if let Some(label) = &self.inner.origin().label {
             debug.field("label", label);
         }
-        if let Some(site) = self.origin.site.location() {
+        if let Some(site) = self.inner.origin().site.location() {
             debug.field("created_at", &format_args!("{site}"));
         }
         debug

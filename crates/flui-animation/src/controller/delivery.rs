@@ -159,7 +159,8 @@ impl AnimationController {
         #[cfg(feature = "diagnostics")]
         {
             let mut profile = None;
-            self.notifier
+            self.inner
+                .notifier()
                 .notify_listeners_with_recovery_before(retirement, || {
                     // The round already owns its membership and capture custody.
                     // Span creation/entry may add, remove or dispose listeners.
@@ -171,7 +172,9 @@ impl AnimationController {
         }
         #[cfg(not(feature = "diagnostics"))]
         {
-            self.notifier.notify_listeners_with_recovery(retirement);
+            self.inner
+                .notifier()
+                .notify_listeners_with_recovery(retirement);
         }
     }
 
