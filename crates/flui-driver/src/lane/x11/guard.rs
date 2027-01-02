@@ -65,7 +65,7 @@ struct Post {
 }
 
 impl Post {
-    /// Post `seen`; whether the guard still listens.
+    /// Post `guard_message`; whether the guard still listens.
     fn send(&self, guard_message: GuardMessage) -> bool {
         match self.queue.try_send(guard_message) {
             Ok(()) => true,
@@ -142,7 +142,7 @@ impl X11Guard {
         }
     }
 
-    /// Count `seen` as the lane's own, or keep it as the first foreign input.
+    /// Count `guard_message` as the lane's own, or keep it as the first foreign input.
     fn judge(&mut self, guard_message: &GuardMessage) {
         let foreign = match guard_message {
             GuardMessage::Ready => None,

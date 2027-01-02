@@ -581,7 +581,7 @@ impl OpenRouting {
         }
     }
 
-    /// Why the application does not open each link of `opened` it refuses, by
+    /// Why the application does not open each link of `opened_items` it refuses, by
     /// the rule [`Self::deliver`] admits them by ([`Self::admission`]). It
     /// keeps nothing and routes nothing.
     pub(crate) fn refused_links(&self, opened_items: &OpenedItems) -> flui_native::RefusedLinks {

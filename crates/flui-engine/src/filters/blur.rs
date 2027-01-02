@@ -208,8 +208,8 @@ impl<'a> BlurPassParams<'a> {
     }
 }
 
-/// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
-/// leaves its own part of the source.
+/// What the shader reads for pass `index` of `plan`, drawn as `blur_pass_params`. Where it is
+/// `shared`, no read leaves its own part of the source.
 fn uniforms(
     plan: &BlurPlan,
     index: usize,

@@ -671,7 +671,8 @@ impl GestureArenaEntry {
         );
     }
 
-    /// Whether `carried` is this entry's member, kept admitted from this entry's contest.
+    /// Whether `admitted_successor` is this entry's member, kept admitted from this entry's
+    /// contest.
     fn names(&self, admitted_successor: &AdmittedSuccessor) -> bool {
         admitted_successor.contest == self.contest
             && Weak::ptr_eq(&admitted_successor.member, &self.member)

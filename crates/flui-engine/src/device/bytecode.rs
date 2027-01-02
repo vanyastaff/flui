@@ -203,8 +203,8 @@ impl Stages {
 #[derive(Clone, Debug)]
 pub(crate) struct Bytecode(Arc<StageBytecodeCache>);
 
-/// A stage is in one of the two tables, and stays there: `left` where an earlier run compiled
-/// it, `compiled` where this one did.
+/// A stage is in one of the two tables, and stays there: `stored_bytecodes` where an earlier run
+/// compiled it, `compiled` where this one did.
 #[derive(Debug)]
 struct StageBytecodeCache {
     compiler: Compiler,

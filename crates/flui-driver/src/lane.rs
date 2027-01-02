@@ -265,12 +265,12 @@ pub trait Lane: Send {
     /// When the OS refused it.
     fn send(&mut self, event: &OsEvent) -> Result<()>;
 
-    /// Send `event` as [`Self::send`] does, saying in `delivered` each input of it that reached
-    /// the device: what [`send_guarded`] says of a run that fails part way. The default sends the
-    /// event as one input, said where it acts, which holds for a lane that sends each event as
-    /// one; a lane that sends an event as none or several (typed keystrokes, Android's commands)
-    /// says each input itself ([`DeliveryCount::send`], [`DeliveryCount::took_command`]), so an
-    /// event cut part way is partly sent.
+    /// Send `event` as [`Self::send`] does, saying in `delivery_count` each input of it that
+    /// reached the device: what [`send_guarded`] says of a run that fails part way. The default
+    /// sends the event as one input, said where it acts, which holds for a lane that sends each
+    /// event as one; a lane that sends an event as none or several (typed keystrokes, Android's
+    /// commands) says each input itself ([`DeliveryCount::send`], [`DeliveryCount::took_command`]),
+    /// so an event cut part way is partly sent.
     ///
     /// # Errors
     ///

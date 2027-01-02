@@ -209,7 +209,7 @@ type SelectionReads = Reads<ObjectId, Resolver<ClipboardRead>>;
 /// share one.
 type PayloadReads = Reads<(ObjectId, PayloadForm, TransferLimits), Resolver<ClipboardPayloadRead>>;
 
-/// Read an offer's content for the reader `admitted` holds, among the reads
+/// Read an offer's content for the reader `read_start` holds, among the reads
 /// under way: one that joined waits for that read's answer, and only the
 /// first of its kind starts one, which `receive` asks the offer's owner for
 /// and `read` takes from the pipe on a thread named `thread`. Past the most

@@ -339,7 +339,7 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    /// The body of `forwarded`'s frame, after its length.
+    /// The body of `forwarded_launch`'s frame, after its length.
     fn body(forwarded_launch: &ForwardedLaunch) -> Vec<u8> {
         let frame = forwarded_launch
             .encode()

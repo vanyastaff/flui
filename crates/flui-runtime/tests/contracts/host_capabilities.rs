@@ -28,7 +28,7 @@ struct AcquisitionLog {
     poster: RefCell<Option<OwnerPoster>>,
 }
 
-/// A scope over a registry whose greeting provider records into `seen`,
+/// A scope over a registry whose greeting provider records into `acquisition_log`,
 /// with a wake that counts.
 fn scope(acquisition_log: &Rc<AcquisitionLog>) -> (HostCapabilities, Arc<AtomicUsize>) {
     let mut registrar = CapabilityRegistrar::new();

@@ -187,8 +187,8 @@ fn counted(driver: &mut Driver, window: WindowId) -> Result<Journal> {
     driver.agent::<method::InputJournal>(params, Duration::ZERO)
 }
 
-/// What the input `expected` stands for did, by what `window` was delivered since `before`: waits
-/// for all of it to arrive, at most [`DELIVERED_WITHIN`].
+/// What the input `expected_delivery` stands for did, by what `window` was delivered since
+/// `before`: waits for all of it to arrive, at most [`DELIVERED_WITHIN`].
 fn arrived(
     driver: &mut Driver,
     window: WindowId,

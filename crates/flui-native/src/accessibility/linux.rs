@@ -58,7 +58,7 @@ use flui_semantics::{
 /// three calls, behind a trait so the bridge's side of each is checked
 /// without a bus.
 trait AtSpiAdapter: Send {
-    /// Let the adapter take `handed` if an assistive technology is attached.
+    /// Let the adapter take `offered_update` if an assistive technology is attached.
     fn publish(&mut self, offered_update: OfferedUpdate<'_>);
 
     /// Whether the window is the active one.

@@ -189,7 +189,7 @@ impl OpenDialogs {
         }
     }
 
-    /// End `shown` if it is still its window's dialog, as `ending` says.
+    /// End `open_dialog` if it is still its window's dialog, as `ending` says.
     /// Returns whether it was.
     ///
     /// What it ends runs provider and caller code (the hold's drop, the
@@ -237,7 +237,7 @@ impl OpenDialogs {
         true
     }
 
-    /// Has the system show `shown`, if it was not asked to yet.
+    /// Has the system show `open_dialog`, if it was not asked to yet.
     fn put_to_system(&self, open_dialog: &Rc<OpenDialog>) {
         let unshown = open_dialog.unshown.borrow_mut().take();
         let Some(ask) = unshown else {

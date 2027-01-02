@@ -403,7 +403,7 @@ mod lane {
         }
 
         /// Post the keystrokes of `input` one by one, the desktop read again before each, each
-        /// recorded and said in `delivered` once it was posted.
+        /// recorded and said in `delivery_count` once it was posted.
         fn type_keys(
             &mut self,
             target: Target,
@@ -465,7 +465,7 @@ mod lane {
         }
 
         /// Post the pointer `event`, each press, release and turn of the wheel said in
-        /// `delivered` once it was posted.
+        /// `delivery_count` once it was posted.
         fn pointer(
             &mut self,
             target: Target,

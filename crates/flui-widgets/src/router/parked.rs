@@ -40,7 +40,7 @@ impl<R> ParkedEntries<R> {
         })
     }
 
-    /// Whether what `shown` stands for came to be out of sight with this
+    /// Whether what `page_contents` stands for came to be out of sight with this
     /// branch, and not with one inside it.
     pub(super) fn keeps(&self, page_contents: PageContents) -> bool {
         match page_contents {
@@ -422,7 +422,7 @@ impl<R: Routable> RouterShared<R> {
         parked_entries
     }
 
-    /// Hold `parked`, those an edit found hidden before it ran the code of its
+    /// Hold `parked_entries`, those an edit found hidden before it ran the code of its
     /// routes, which may have made edits: an entry one of them took off is not
     /// held, and one branch of a run is held once. Hands back what gives way.
     /// Runs no user code.

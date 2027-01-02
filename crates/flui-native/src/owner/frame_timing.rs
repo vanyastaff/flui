@@ -39,7 +39,7 @@ pub fn frame_request_timed(
     frame_request_at(EventTime::now().as_nanos(), age, until_present)
 }
 
-/// The request of a frame that starts now as `begun` says, or `otherwise` where that knows no
+/// The request of a frame that starts now as `frame_start` says, or `otherwise` where that knows no
 /// refresh; with the interval of the window's frames where each is shown for several refreshes,
 /// or of its motion tracks alone where this one keeps to none.
 #[cfg(any(lead_host, test))]

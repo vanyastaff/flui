@@ -86,7 +86,8 @@ impl Tree {
         })
     }
 
-    /// Breaks the code as `named`, of `passed`'s package, says, runs `test`, and mends the code.
+    /// Breaks the code as `named`, of `passing_tests`'s package, says, runs `test`, and mends the
+    /// code.
     ///
     /// # Errors
     ///

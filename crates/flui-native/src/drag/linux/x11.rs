@@ -1813,7 +1813,7 @@ impl X11Drag {
         }
     }
 
-    /// The fetch converting into `requestor` read `read`, or failed.
+    /// The fetch converting into `requestor` read `property`, or failed.
     fn fetched(&self, requestor: xproto::Window, property: Result<PropertyRead, TransferError>) {
         let mut after = After::default();
         {

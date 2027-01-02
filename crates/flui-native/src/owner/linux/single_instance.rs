@@ -448,7 +448,7 @@ mod bus {
     }
 
     impl Answer {
-        /// The answer to `call`, which `asked` what is in it.
+        /// The answer to `call`, which `instance_call` what is in it.
         fn of(call: zbus::Message, instance_call: zbus::fdo::Result<InstanceCall>) -> Self {
             match instance_call {
                 Ok(InstanceCall::Launch(taken)) => {

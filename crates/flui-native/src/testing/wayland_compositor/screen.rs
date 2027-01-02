@@ -109,8 +109,8 @@ impl Screen {
         shows.map_or(self.takes_at, |at| at.min(self.takes_at))
     }
 
-    /// Do what is due by `now`: `time` stamps the callbacks, and `shown` hears of each buffer
-    /// once.
+    /// Do what is due by `now`: `time` stamps the callbacks, and `displayed_buffer` hears of each
+    /// buffer once.
     pub(super) fn turn(
         &mut self,
         now: Instant,

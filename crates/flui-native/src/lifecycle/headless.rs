@@ -182,7 +182,7 @@ impl HeadlessHostEvents {
     /// link, a launch argument or a document does: the application's handler
     /// hears them ([`AppHandler::opened`](crate::AppHandler::opened)), as the
     /// caller bounded them ([`OpenedItems::bounded`]). Nothing happens once the
-    /// platform is gone, and an empty `opened` reports nothing.
+    /// platform is gone, and an empty `opened_items` reports nothing.
     pub fn open(&self, opened_items: OpenedItems) {
         if let Some(app) = self.app.upgrade() {
             app.opened(opened_items).or_resume(());

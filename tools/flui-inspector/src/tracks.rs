@@ -246,9 +246,9 @@ impl Tracks {
         self.inputs.get(at)
     }
 
-    /// The inputs that a chart `width` wide that shows `shown` draws, each with its left and its
-    /// right edge, and those over the others last: the places a pointer went by are under what a
-    /// person waits on.
+    /// The inputs that a chart `width` wide that shows `visible_part` draws, each with its left and
+    /// its right edge, and those over the others last: the places a pointer went by are under what
+    /// a person waits on.
     pub(crate) fn inputs_drawn(
         &self,
         visible_part: &VisiblePart,
@@ -280,9 +280,9 @@ impl Tracks {
             .ok()
     }
 
-    /// The stretches that a chart `width` wide that shows `shown` draws of `memory`, which was told
-    /// `until_us`: the left and the right edge of each, and the level between them, the most of
-    /// those that were each held for less than a pixel, so that none is missed.
+    /// The stretches that a chart `width` wide that shows `visible_part` draws of `memory`, which
+    /// was told `until_us`: the left and the right edge of each, and the level between them, the
+    /// most of those that were each held for less than a pixel, so that none is missed.
     pub(crate) fn levels_drawn(
         &self,
         memory: Memory,
@@ -361,8 +361,9 @@ impl FrameDrawTime {
 }
 
 /// Those of `bars`, each from one time to another, that are drawn on a chart `width` wide that
-/// shows `shown`, with their left and their right edge: a pixel wide at the least. One that begins
-/// in the pixel the one before it began in and goes on no longer adds nothing a person could see.
+/// shows `visible_part`, with their left and their right edge: a pixel wide at the least. One that
+/// begins in the pixel the one before it began in and goes on no longer adds nothing a person could
+/// see.
 pub(crate) fn bars_drawn<T>(
     bars: impl Iterator<Item = (T, f64, f64)>,
     visible_part: &VisiblePart,

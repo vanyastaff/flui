@@ -256,7 +256,7 @@ impl ViewChange {
     }
 }
 
-/// Opens the view of `source` in the window of `ctx`, whose word on it goes to `heard`.
+/// Opens the view of `source` in the window of `ctx`, whose word on it goes to `view_change`.
 fn open(
     ctx: &dyn LifecycleContext,
     source: &NativeViewSource,

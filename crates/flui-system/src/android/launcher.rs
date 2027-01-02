@@ -52,7 +52,7 @@ pub(crate) fn installs_when_viewed(name: &Path) -> bool {
     })
 }
 
-/// Whether the file a launch opened, which holds `held` and whose final
+/// Whether the file a launch opened, which holds `path_contents` and whose final
 /// name is `final_name`, is a document Android may be handed.
 ///
 /// # Errors

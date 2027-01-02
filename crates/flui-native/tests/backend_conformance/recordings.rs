@@ -172,7 +172,7 @@ fn streams_of(session: &[RecordedJournalEntry]) -> Vec<Stream> {
     streams
 }
 
-/// `reads` as entries, each display numbered by the order in which these reads first saw its
+/// `system_reads` as entries, each display numbered by the order in which these reads first saw its
 /// id (the reading platform's id, as the label each read names it by); a failed read is not one
 /// the table makes.
 fn entries_of(system_reads: Vec<SystemRead>) -> Vec<RecordedJournalEntry> {

@@ -123,7 +123,7 @@ impl WindowPresents {
         self.in_flight.may_name_frames()
     }
 
-    /// A frame of the window has `begun` at `now`.
+    /// A frame of the window has `frame_start` at `now`.
     ///
     /// Where the server tells of no present, as Mesa's software driver makes none, nothing else
     /// may keep a window that animates to its display, so after a frame that draws the next one

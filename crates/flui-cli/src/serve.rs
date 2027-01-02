@@ -244,7 +244,7 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
             } else {
                 continue;
             };
-        // A thread that cannot start drops `held` with its closure.
+        // A thread that cannot start drops `connection_slot` with its closure.
         let _ = thread::Builder::new()
             .name("flui-dev-server-conn".into())
             .spawn(move || {

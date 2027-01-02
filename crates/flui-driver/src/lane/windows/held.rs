@@ -208,10 +208,10 @@ impl HeldKeys {
         completed
     }
 
-    /// Send `stroke` through `send` and record it, and say it in `delivered`, as soon as `send`
-    /// says Windows took it; only then `confirm` (that the guard saw it come back), whose failure
-    /// is reported with the stroke already recorded and said, so a release of everything releases
-    /// it and the run says it went out. A stroke Windows took in part (a character's press
+    /// Send `stroke` through `send` and record it, and say it in `delivery_count`, as soon as
+    /// `send` says Windows took it; only then `confirm` (that the guard saw it come back), whose
+    /// failure is reported with the stroke already recorded and said, so a release of everything
+    /// releases it and the run says it went out. A stroke Windows took in part (a character's press
     /// without its release) is said, and its unit recorded as a packet left down.
     ///
     /// # Errors
@@ -368,7 +368,7 @@ impl HeldButtons {
     }
 
     /// Send a press (`pressed`) or release of `button` through `send`, record it and say it in
-    /// `delivered` as soon as `send` says Windows took it, and only then `confirm`, as
+    /// `delivery_count` as soon as `send` says Windows took it, and only then `confirm`, as
     /// [`HeldKeys::deliver`] does.
     ///
     /// # Errors

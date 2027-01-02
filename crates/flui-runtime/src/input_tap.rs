@@ -362,7 +362,7 @@ impl TapState {
         );
     }
 
-    /// Offer `admitted` to `registration`, after the gap it still owes; a
+    /// Offer `admitted_row` to `registration`, after the gap it still owes; a
     /// panic loses the row for that registration alone and sends the loss as
     /// a `Gap` right away.
     fn offer(&self, registration: &Registration, admitted_row: &AdmittedRow) {

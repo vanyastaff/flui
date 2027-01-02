@@ -334,8 +334,8 @@ impl WatchedLeaders {
         }
     }
 
-    /// Takes `held` from the node that held it at `at`, and drops the node where no watched
-    /// leader stands under it any more, and each node over it that is left so.
+    /// Takes `watched_path_entry` from the node that held it at `at`, and drops the node where no
+    /// watched leader stands under it any more, and each node over it that is left so.
     fn let_go(&mut self, mut at: Address, mut watched_path_entry: WatchedPathEntry) {
         while let Entry::Occupied(mut entry) = self.nodes.entry(at.node) {
             let over = entry.get_mut();

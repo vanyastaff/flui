@@ -244,8 +244,9 @@ impl HeldKeys {
     }
 
     /// Post `stroke` through `post`, which takes the flags the event carries, and record it and
-    /// say it in `delivered` once `post` says it went out. A stroke posted in part (a text run's
-    /// press without its release) is said, and what its part left down recorded ([`TEXT_KEY`]).
+    /// say it in `delivery_count` once `post` says it went out. A stroke posted in part (a text
+    /// run's press without its release) is said, and what its part left down recorded
+    /// ([`TEXT_KEY`]).
     ///
     /// # Errors
     ///

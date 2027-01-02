@@ -325,8 +325,8 @@ impl ClusterEnds {
         end.and_then(|end| end.hyphen).unwrap_or(0.0)
     }
 
-    /// The byte `line` ends at, `broken` with text `before` wide in front of it: the end its width
-    /// comes nearest to, where no hard break says it.
+    /// The byte `line` ends at, `line_start` with text `before` wide in front of it: the end its
+    /// width comes nearest to, where no hard break says it.
     fn end_of(&self, line_start: LineStart, before: f64, line: &LineBreakData) -> usize {
         if let Some(&end) = self.corrected.get(&line_start) {
             return end;

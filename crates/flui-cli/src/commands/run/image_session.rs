@@ -486,8 +486,8 @@ impl ImageSession {
             })
     }
 
-    /// Stages `placed` with the image `staged` its build wrote: the manifest names the image and
-    /// the version the placement mints, which it returns.
+    /// Stages `pending_edit` with the image `staged` its build wrote: the manifest names the image
+    /// and the version the placement mints, which it returns.
     fn publish(
         &mut self,
         pending_edit: placement::PendingEdit,
@@ -542,7 +542,7 @@ impl ImageSession {
         Ok(())
     }
 
-    /// Replaces the process with one on the image `staged`, placed as `placed`, for `reason`.
+    /// Replaces the process with one on the image `staged`, placed as `pending_edit`, for `reason`.
     fn replace_process(
         &mut self,
         pending_edit: placement::PendingEdit,
@@ -740,8 +740,8 @@ impl ImageSession {
     }
 }
 
-/// What a build handed to the running app came to, from how it `settled`: the reload the app
-/// applied, or a process restart `restart` runs, whose report names why the app did not apply
+/// What a build handed to the running app came to, from how it `reload_disposition`: the reload the
+/// app applied, or a process restart `restart` runs, whose report names why the app did not apply
 /// the build. The bodies `kept` and the edit's `reason` go with either.
 fn settled_reload(
     reload_disposition: ReloadDisposition,

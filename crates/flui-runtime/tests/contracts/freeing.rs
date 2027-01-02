@@ -151,7 +151,7 @@ impl TreeObserver for Unmounts {
     }
 }
 
-/// A runtime that shows `shown` after its first frame.
+/// A runtime that shows `root_contents` after its first frame.
 fn runtime(root_contents: &RootContents) -> UiRuntime {
     show(
         crate::owner_publication::runtime_with_wake(Arc::new(|| {})),
@@ -159,8 +159,8 @@ fn runtime(root_contents: &RootContents) -> UiRuntime {
     )
 }
 
-/// `runtime` after its first frame, which shows `shown`. Each of its operations destroys all
-/// that waits, however slow the machine; a test of the portions sets its own budget.
+/// `runtime` after its first frame, which shows `root_contents`. Each of its operations destroys
+/// all that waits, however slow the machine; a test of the portions sets its own budget.
 fn show(mut runtime: UiRuntime, root_contents: &RootContents) -> UiRuntime {
     runtime.set_free_budget(FreeBudget::EVERYTHING);
     runtime

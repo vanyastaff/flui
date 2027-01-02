@@ -57,7 +57,7 @@ impl WalkCutoff {
         !self.repeats()
     }
 
-    /// `cut` and `other` as one: the more lasting of the two.
+    /// `cutoff` and `other` as one: the more lasting of the two.
     #[must_use]
     pub fn with(cutoff: Option<Self>, other: Self) -> Option<Self> {
         Some(cutoff.map_or(other, |cutoff| cutoff.max(other)))

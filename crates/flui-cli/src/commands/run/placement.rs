@@ -264,7 +264,7 @@ impl Placer {
         }
     }
 
-    /// Stages `placed`, whose build succeeded: its shapes are what the next
+    /// Stages `pending_edit`, whose build succeeded: its shapes are what the next
     /// edit is compared with, and its version is minted. A build gets a new
     /// layout exactly when it is placed at [`Tier::Restart`].
     ///

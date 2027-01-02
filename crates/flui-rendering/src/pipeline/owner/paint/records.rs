@@ -93,7 +93,7 @@ pub(in crate::pipeline::owner) struct Orphan {
 pub(super) enum RefreshOutcome {
     /// Painted afresh: the record replaces the committed one.
     Repainted(BoundaryRecord),
-    /// The committed record, republished with `content` at `placed`: its
+    /// The committed record, republished with `content` at `slot_placement`: its
     /// node, effect slots, followers and children stay as they are.
     Patched {
         content: Arc<BoundaryContent>,

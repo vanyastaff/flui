@@ -284,7 +284,7 @@ impl DrawSegment {
 }
 
 /// `run` rebased by `bases`, a tessellated range moved down by the
-/// `absorbed` batches before it; a glyph range takes the glyphs `kept` keeps
+/// `absorbed` batches before it; a glyph range takes the glyphs `kept_glyph_counts` keeps
 /// of it, and one that keeps none leaves no run (`None`), as does an empty
 /// range.
 fn rebased_run(

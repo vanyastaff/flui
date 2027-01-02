@@ -851,7 +851,7 @@ impl Session {
         }
     }
 
-    /// Send `call` to the context `awaited` names, which is asked nothing
+    /// Send `call` to the context `awaited_reply` names, which is asked nothing
     /// more until it answers: `false` when it was not sent.
     async fn ask(&mut self, call: zbus::Result<Message>, awaited_reply: AwaitedReply) -> bool {
         let sent = self.send(call, Some(awaited_reply)).await;

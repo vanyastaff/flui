@@ -108,7 +108,7 @@ pub(super) enum Readiness {
     Failed(AgentError),
 }
 
-/// Where `aimed` stands in `ctx`'s window now, against `checks`.
+/// Where `target` stands in `ctx`'s window now, against `checks`.
 pub(super) fn readiness(
     ctx: &mut AttemptContext<'_>,
     target: &GestureTarget,
@@ -183,7 +183,7 @@ pub(super) fn readiness(
     Readiness::Ready(Some(element), aim)
 }
 
-/// The element `aimed` names in `ctx`'s window now, asked nothing but whether the tree has it.
+/// The element `target` names in `ctx`'s window now, asked nothing but whether the tree has it.
 fn named(ctx: &AttemptContext<'_>, target: &GestureTarget) -> Readiness {
     match target {
         GestureTarget::Point(at) => Readiness::Ready(None, Some(Aim::new(*at, None))),
@@ -635,7 +635,7 @@ struct GestureRequest<'p> {
     checks: Checks,
 }
 
-/// Hold the gesture `asked` in `ctx`'s window.
+/// Hold the gesture `gesture_request` in `ctx`'s window.
 fn hold_gesture<K>(
     ctx: &mut ServeContext<'_, ActOutcome, K>,
     gesture_request: GestureRequest<'_>,

@@ -269,7 +269,7 @@ mod lane {
         }
 
         /// Send the keystrokes of `input` one by one, the server read again before each press,
-        /// each recorded and said in `delivered` as soon as the server took it, and then
+        /// each recorded and said in `delivery_count` as soon as the server took it, and then
         /// confirmed through the guard.
         fn type_keys(
             &mut self,
@@ -343,7 +343,7 @@ mod lane {
             )
         }
 
-        /// Press or release `button`, said in `delivered` as soon as the server took it.
+        /// Press or release `button`, said in `delivery_count` as soon as the server took it.
         fn mouse_button(
             &mut self,
             button: PointerButton,
@@ -366,8 +366,8 @@ mod lane {
             self.button(core, pressed, delivery_count)
         }
 
-        /// Press or release the core button `core`, a wheel's click among them, said in `delivered`
-        /// as soon as the server took it.
+        /// Press or release the core button `core`, a wheel's click among them, said in
+        /// `delivery_count` as soon as the server took it.
         fn button(
             &mut self,
             core: u8,
@@ -397,8 +397,8 @@ mod lane {
 
         /// Turn the wheel at `at`, each click a press and a release of its button, aimed as a press
         /// is and held by [`HeldButtons`]: a window that opens over the point takes no click, and
-        /// one left down is released with the rest. Each the server took is said in `delivered`, so
-        /// a turn cut part way is partly sent.
+        /// one left down is released with the rest. Each the server took is said in
+        /// `delivery_count`, so a turn cut part way is partly sent.
         fn scroll(
             &mut self,
             at: DevicePoint,

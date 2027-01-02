@@ -1349,10 +1349,10 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Show the window as it is for a user with other preferences: `emulated` lies over what the
-    /// host reports and under the application's motion policy, in the place of the set before it,
-    /// until the test ends or [`EmulatedSettings::new`] is set (`emulation.set_preferences`,
-    /// ADR-0605). The next frame is built in it.
+    /// Show the window as it is for a user with other preferences: `emulated_settings` lies over
+    /// what the host reports and under the application's motion policy, in the place of the set
+    /// before it, until the test ends or [`EmulatedSettings::new`] is set
+    /// (`emulation.set_preferences`, ADR-0605). The next frame is built in it.
     ///
     /// It goes over the connection, so it works on a device too, whose system the test cannot set.
     /// [`TestPlatform::set_system_preferences`](super::TestPlatform::set_system_preferences) is the

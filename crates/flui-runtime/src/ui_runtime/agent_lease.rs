@@ -604,9 +604,9 @@ impl UiRuntime {
     }
 }
 
-/// Release what `taken` held, out of its table already, each item under one [`FirstPanic`]: a
-/// handler of the app that panics on one keeps nothing else held, and the first panic is returned
-/// after the last release.
+/// Release what `released_lease` held, out of its table already, each item under one
+/// [`FirstPanic`]: a handler of the app that panics on one keeps nothing else held, and the first
+/// panic is returned after the last release.
 ///
 /// The table is committed before any code it does not own runs (ADR-0287): the lease is out of
 /// it, and on a holder's end the window's clock runs at its own rate again, the preferences are the

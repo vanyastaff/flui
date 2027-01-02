@@ -213,7 +213,7 @@ fn goes_through_a_session(row: &Row) -> bool {
 }
 
 /// Runs a drive session until it is closed or interrupted, or its app goes, and keeps a trace of it
-/// as `kept` asks.
+/// as `trace_request` asks.
 fn keep_session(session: Option<&Path>, trace_request: &TraceRequest) -> CliResult<()> {
     let stop = interrupt::listen();
     let held = Session::start(session, trace_request.options(), connect_to_drive)?;

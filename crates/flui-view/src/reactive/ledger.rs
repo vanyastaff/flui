@@ -1006,9 +1006,9 @@ impl Ledger {
         false
     }
 
-    /// Gives back the room the arenas, the dirty list and `touched` grew beyond what they hold:
-    /// each edge past the count of those held moves into a free place before it, and the order
-    /// of no list changes. Returns whether a half was found open, which it ends first.
+    /// Gives back the room the arenas, the dirty list and `edge_snapshots` grew beyond what they
+    /// hold: each edge past the count of those held moves into a free place before it, and the
+    /// order of no list changes. Returns whether a half was found open, which it ends first.
     pub(super) fn release_room(&mut self) -> bool {
         let found_open = self.end_left_open();
         // The tombstones go first: they are on no source's list, so a reader's list is all

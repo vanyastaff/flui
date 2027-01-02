@@ -55,7 +55,7 @@ struct ShownPopup<N> {
     /// The room around the page, in device pixels.
     shadow: i32,
     position: PopupPosition,
-    /// The size of `placed` and the scale, as the renderer was told of them.
+    /// The size of `position` and the scale, as the renderer was told of them.
     told: Option<(Size<i32>, DevicePixelRatio)>,
 }
 
@@ -162,13 +162,13 @@ pub(crate) trait PopupHost {
     /// room for a shadow around its page.
     fn blends_popups(&self) -> bool;
 
-    /// The popup of `show`, on the screen at `placed` and heard by the input, and whether it
+    /// The popup of `show`, on the screen at `position` and heard by the input, and whether it
     /// stays: one that may not take the input goes again. `None` for one the window system does
     /// not make.
     fn open_popup(&self, show: &PopupShow, position: PopupPosition)
     -> Option<(Self::Native, bool)>;
 
-    /// Bring `popup` to `placed`; `false` for a place the window system has none of.
+    /// Bring `popup` to `position`; `false` for a place the window system has none of.
     fn move_popup(&self, popup: &Self::Native, position: PopupPosition) -> bool;
 
     /// Why the window system or the user took `popup` away since the last turn.

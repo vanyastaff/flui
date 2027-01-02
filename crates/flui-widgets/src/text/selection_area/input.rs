@@ -102,7 +102,7 @@ impl CaretMemory {
     }
 
     /// What a pointer selection whose moving end is `extent` leaves: the
-    /// affinity of `hit` when the end is where the pointer hit, so an end
+    /// affinity of `text_hit` when the end is where the pointer hit, so an end
     /// dropped at a soft wrap stays on the line it ends.
     fn after_hit(extent: &DocumentPosition, text_hit: &TextHit) -> Self {
         Self {

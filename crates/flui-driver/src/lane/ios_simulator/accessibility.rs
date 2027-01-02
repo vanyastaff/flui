@@ -484,7 +484,7 @@ pub struct ScreenWalk<E> {
     /// The most lasting cut the walk met anywhere, if any.
     pub cutoff: Option<WalkCutoff>,
     /// Whether any of the walk's cuts was an element gone ([`WalkCutoff::is_gone`]), read from the
-    /// same records as `cut`: what a source that answers a gone element as a refusal is asked
+    /// same records as `cutoff`: what a source that answers a gone element as a refusal is asked
     /// about.
     pub met_gone: bool,
 }
@@ -566,7 +566,7 @@ pub fn list_children<E>(
 /// so ([`WalkCutoff::ElementGone`]). The rule is `lane::walk`'s, the one both reads of a tree hold
 /// (`walk::read` and this walk), with its cause ([`WalkCutoff`]): each cut is one write that marks
 /// the level and the walk together,
-/// and what the walk reports (`cut`, `met_gone`) is read from those writes.
+/// and what the walk reports (`cutoff`, `met_gone`) is read from those writes.
 ///
 /// # Errors
 ///

@@ -954,7 +954,7 @@ impl FrameLead {
         }
     }
 
-    /// How long the frame `started` took is told, and whether it was late: that is known once
+    /// How long the frame `started_frame` took is told, and whether it was late: that is known once
     /// the next one starts.
     fn settle_frame(&mut self, started_frame: StartedFrame) {
         let Some(steps) = started_frame.took else {

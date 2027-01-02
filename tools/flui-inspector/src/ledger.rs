@@ -62,8 +62,9 @@ impl PartialEq for Extent {
 
 impl Extent {
     /// The segments of `sheet` that did something and are most of them on a chart `width` wide that
-    /// shows `shown`, or fill most of it: a frame that shows no more than its edge beside another is
-    /// not told with it. Where there are only edges, the one with the most of it on the chart.
+    /// shows `visible_part`, or fill most of it: a frame that shows no more than its edge beside
+    /// another is not told with it. Where there are only edges, the one with the most of it on the
+    /// chart.
     pub(crate) fn of(sheet: &Sheet, visible_part: &VisiblePart, width: f64) -> Self {
         let (from, to) = (visible_part.from_us, visible_part.us_at(width));
         let mut segments = Vec::new();

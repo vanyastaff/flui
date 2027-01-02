@@ -236,7 +236,7 @@ impl ClipboardExpiries {
         taken
     }
 
-    /// Ask the host for each of `owed`, every one asked though the host
+    /// Ask the host for each of `pending_clear`, every one asked though the host
     /// panics at one; the first panic resumes once all were asked.
     fn ask_each(self: &Rc<Self>, pending_clears: Vec<PendingClear>) {
         let mut first = FirstPanic::new();
@@ -262,7 +262,7 @@ impl ClipboardExpiries {
         Some(cleared)
     }
 
-    /// Ask the host to clear what `owed` names if it is still there, with
+    /// Ask the host to clear what `pending_clear` names if it is still there, with
     /// nothing borrowed: the host's answer may come at once. A lock's clear
     /// made stale by a later expiring write is dropped.
     fn ask(self: &Rc<Self>, pending_clear: PendingClear) {

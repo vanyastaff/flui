@@ -352,7 +352,7 @@ pub(crate) struct PopupWindow {
 }
 
 impl PopupWindow {
-    /// A popup of `owner` at `placed`, hidden.
+    /// A popup of `owner` at `position`, hidden.
     fn try_new(owner: HWND, position: PopupPosition) -> windows::core::Result<Self> {
         register_class()?;
         let Bounds { origin, size } = position.surface;

@@ -172,9 +172,9 @@ impl InProcess {
         }
     }
 
-    /// Ask for `frames` frames and hand `heard` every line until they ran or the app ended,
-    /// reading the answer `awaited` waits for. Once the app ended, [`Self::ended`] says why: the
-    /// lines it sent before are heard first.
+    /// Ask for `frames` frames and hand `app_frame` every line until they ran or the app ended,
+    /// reading the answer `pending_reply` waits for. Once the app ended, [`Self::ended`] says why:
+    /// the lines it sent before are heard first.
     fn run(
         &mut self,
         frames: u32,

@@ -46,7 +46,7 @@ impl<R: Routable> RouterShared<R> {
         ends(&stack).or_else(|| branches.find_map(|it| ends(&it.entries)))
     }
 
-    /// Whether an entry lies below the topmost one that `shown` stands for,
+    /// Whether an entry lies below the topmost one that `page_contents` stands for,
     /// or would, for a parked one, once its branch is shown.
     fn has_below(&self, page_contents: PageContents) -> bool {
         let (stack, parked) = (self.stack.borrow(), self.parked_entries.borrow());

@@ -75,7 +75,8 @@ pub(super) struct Shrunk<T, E> {
     pub(super) broke: Option<E>,
 }
 
-/// The shortest list found that fails as `list` does, by the runs of `fails` that are `allowed`.
+/// The shortest list found that fails as `list` does, by the runs of `fails` that are
+/// `shrink_budget`.
 ///
 /// `fails` runs the list it is handed and answers how far, or nothing when it did not fail the same
 /// way. One cut off before it came to either answers [`Stop::Spent`], which ends the search. `guess` is a list

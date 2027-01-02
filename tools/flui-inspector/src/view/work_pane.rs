@@ -172,7 +172,7 @@ struct Place {
 }
 
 impl Place {
-    /// Where the person is in `sheet` with `chosen` chosen, their choice numbered `choice`.
+    /// Where the person is in `sheet` with `chosen_item` chosen, their choice numbered `choice`.
     fn of(sheet: &Sheet, chosen_item: Option<&ChosenItem>, choice: u64) -> Self {
         let frame = match chosen_item {
             Some(ChosenItem::Frame(chosen)) if chosen.stage == sheet.take.stage => {
@@ -706,7 +706,7 @@ impl WorkPaneState {
 /// The segments that were on the chart last: a pointer that moves over it has them told again.
 type LastExtent = Rc<RefCell<Option<(Sheet, VisiblePart, f64, Extent)>>>;
 
-/// The segments of `sheet` on a chart `width` wide that shows `shown`.
+/// The segments of `sheet` on a chart `width` wide that shows `visible_part`.
 fn extent_on(sheet: &Sheet, visible_part: VisiblePart, width: f64, last: &LastExtent) -> Extent {
     let mut last = last.borrow_mut();
     match &*last {

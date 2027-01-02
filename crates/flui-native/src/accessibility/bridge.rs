@@ -433,7 +433,7 @@ impl BridgeShared {
     /// A listener that panics leaves the state as it was before the call:
     /// the composition root did not take in the whole change, and an adapter
     /// that asks again finds the state that makes it tell the root again. An
-    /// end passes what the bridge `held` before it, which goes back too.
+    /// end passes what the bridge `adapter_tree` before it, which goes back too.
     fn tell(&self, active: bool, previous: Attachment, adapter_tree: Option<AdapterTree>) {
         let listener = self.activation_listener.lock().clone();
         if let Some(listener) = listener {

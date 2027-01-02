@@ -1595,7 +1595,7 @@ fn a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes() {
     );
 }
 
-/// Mounts `image` filling 50 by 50, then 100 by 25 for several frames, and checks that `asked`
+/// Mounts `image` filling 50 by 50, then 100 by 25 for several frames, and checks that `load_log`
 /// saw one load for each.
 fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, load_log: &LoadLog) {
     let mut t = Tester::mount_in(filled(50.0, 50.0, image()), window(2.0));

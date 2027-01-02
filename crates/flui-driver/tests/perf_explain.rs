@@ -298,7 +298,7 @@ fn refuse(why: &str) -> Reply {
 }
 
 impl Scripted {
-    /// An app in a span with a time line that tells `told`.
+    /// An app in a span with a time line that tells `perf`.
     fn telling(perf: ScriptedPerf) -> Self {
         let perf = Arc::new(CrossThreadMutex::new(ScriptedPerf {
             has_span: true,

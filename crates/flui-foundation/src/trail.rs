@@ -347,7 +347,7 @@ impl Trail {
         self.0.takes_marks
     }
 
-    /// Add what `ran` at `place`, in `window` where one is known.
+    /// Add what `trail_step` at `place`, in `window` where one is known.
     pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, trail_step: TrailStep) {
         let mut journal = self.0.journal.lock();
         journal.last = journal.last.saturating_add(1);
@@ -455,7 +455,7 @@ impl WindowTrail {
         Self { trail, window }
     }
 
-    /// Add what `ran` in the window at `site`.
+    /// Add what `trail_step` in the window at `site`.
     pub fn add(&self, site: CreationSite, trail_step: TrailStep) {
         self.trail
             .add(Some(self.window), Place::of(site), trail_step);

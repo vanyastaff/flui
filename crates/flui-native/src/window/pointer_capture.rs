@@ -229,7 +229,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         }
     }
 
-    /// The call that moves `held` toward `wanted`, unless the owner waits
+    /// The call that moves `capture_hold` toward `wanted`, unless the owner waits
     /// or the window is unfocused, and the publications from `before` to
     /// now.
     fn settle(&mut self, before: CaptureHold<W>) -> CaptureStep<W> {

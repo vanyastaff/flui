@@ -33,7 +33,7 @@ fn step<'a>(trace: &'a Trace, method: &str) -> Step<'a> {
     step
 }
 
-/// The names of the elements a window `shown` had.
+/// The names of the elements a window `window_evidence` had.
 fn names(trace: &Trace, window_evidence: Option<&WindowEvidence>) -> Vec<String> {
     let tree = trace
         .tree(window_evidence.expect("the window was looked at"))

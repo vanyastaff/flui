@@ -421,7 +421,7 @@ impl App {
         Self::opening(restore, PageLog::default())
     }
 
-    /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
+    /// [`restoring`](Self::restoring), with a guard that answers as `page_log` says
     /// from the start.
     fn opening(restore: Restore<AppRoute>, page_log: PageLog) -> Self {
         let page_log = Rc::new(page_log);

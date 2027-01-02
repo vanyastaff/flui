@@ -350,7 +350,7 @@ enum Step {
     Refuse(Refusal),
 }
 
-/// What registration does with the key `key` that holds `found`, for a
+/// What registration does with the key `key` that holds `registry_value`, for a
 /// scheme (`file_type` is `None`) or the file type of the extension
 /// `file_type`.
 fn step(
@@ -568,7 +568,7 @@ struct RemovalReport {
     withdrawn: usize,
 }
 
-/// Delete `marked`: a ProgID's `OpenWithProgids` value first, so a key that
+/// Delete `marked_key`: a ProgID's `OpenWithProgids` value first, so a key that
 /// goes is never left offered and a value that stays keeps its key for the
 /// next attempt.
 fn remove(

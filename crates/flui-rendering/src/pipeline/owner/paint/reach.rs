@@ -383,7 +383,7 @@ impl FragmentReach {
         self.add_child(WalkReport::of(reach, self.cull));
     }
 
-    /// Adds a child, of which a walk of it there learned `walked`.
+    /// Adds a child, of which a walk of it there learned `report`.
     pub(super) fn add_child(&mut self, report: WalkReport) {
         self.measurable &= report.measurable;
         if report.follows_scroll {

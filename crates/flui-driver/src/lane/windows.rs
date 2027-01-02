@@ -365,8 +365,8 @@ mod lane {
         }
 
         /// Send the keystrokes of `input` one by one, the desktop read again before each, each
-        /// recorded and said in `delivered` as soon as Windows took it, and then confirmed through
-        /// the guard's echo.
+        /// recorded and said in `delivery_count` as soon as Windows took it, and then confirmed
+        /// through the guard's echo.
         fn type_keys(
             &mut self,
             window: Hwnd,
@@ -387,7 +387,7 @@ mod lane {
             Ok(())
         }
 
-        /// Press or release `button`, said in `delivered` as soon as Windows took it.
+        /// Press or release `button`, said in `delivery_count` as soon as Windows took it.
         fn mouse_button(
             &mut self,
             button: PointerButton,

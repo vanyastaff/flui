@@ -65,7 +65,7 @@ fn a_writes_text_is_encoded_straight_into_its_memory() {
             .chain(std::iter::once(0))
             .flat_map(u16::to_le_bytes)
             .collect();
-        // SAFETY: `prepared` owns the allocation, unlocked, which this test
+        // SAFETY: `prepared_format` owns the allocation, unlocked, which this test
         // alone reaches; it is locked for the copy and unlocked after.
         let held = unsafe {
             let ptr = GlobalLock(prepared_format.global);

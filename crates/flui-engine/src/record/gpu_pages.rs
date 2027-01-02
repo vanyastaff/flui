@@ -180,7 +180,7 @@ pub(crate) enum PageGpu {
 }
 
 impl PageGpu {
-    /// Writes `bytes`, elements of `held`, into the page from element `start` on.
+    /// Writes `bytes`, elements of `shelf_contents`, into the page from element `start` on.
     fn write(&self, shelf_contents: ShelfContents, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
         match self {
             Self::Sheet { texture, .. } => write_texels(queue, texture, start, bytes),
@@ -420,7 +420,7 @@ impl Shelf {
     }
 }
 
-/// A page of buffer that holds `capacity` elements of `held`.
+/// A page of buffer that holds `capacity` elements of `shelf_contents`.
 pub(crate) fn buffer(
     device: &wgpu::Device,
     shelf_contents: ShelfContents,

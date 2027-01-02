@@ -885,9 +885,10 @@ pub(super) fn shaped_span(
     }
 }
 
-/// What Parley asks at each pair of characters whether a line may end between them: `told` first, and
-/// beside a box, where the text `has_boxes`, UAX #14 for its U+FFFC, since Parley's own answer for a box
-/// is a break on each side whatever stands there. `None` where neither says anything.
+/// What Parley asks at each pair of characters whether a line may end between them: `break_hints`
+/// first, and beside a box, where the text `has_boxes`, UAX #14 for its U+FFFC, since Parley's own
+/// answer for a box is a break on each side whatever stands there. `None` where neither says
+/// anything.
 fn line_break_overrides(
     break_hints: Option<BreakHints>,
     has_boxes: bool,

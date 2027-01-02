@@ -584,7 +584,7 @@ impl AppDelivery {
         }
     }
 
-    /// `opened`, queued for the handler, or handed back when
+    /// `opened_items`, queued for the handler, or handed back when
     /// [`MAX_PENDING_OPENED`] reports wait already. `admitted` runs once it
     /// is queued, before the handler hears it: a host that answers whoever
     /// handed it the launch answers there, so a launch is answered as taken
@@ -592,7 +592,7 @@ impl AppDelivery {
     ///
     /// # Errors
     ///
-    /// `opened` itself, when the queue is full; `admitted` has not run.
+    /// `opened_items` itself, when the queue is full; `admitted` has not run.
     #[cfg_attr(
         not(any(all(windows, feature = "single-instance"), linux_host, test)),
         expect(
@@ -619,7 +619,7 @@ impl AppDelivery {
         }
     }
 
-    /// The links of `opened` the application does not open
+    /// The links of `opened_items` the application does not open
     /// ([`AppHandler::refused_links`]), asked as a launch is answered, while
     /// another report is being handled too. `None` when the application
     /// cannot say or panics, which leaves the launch to its own process;

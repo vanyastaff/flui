@@ -190,7 +190,7 @@ impl<'a> ReloadOutcome<'a> {
         Self::Reassembled { version, behind }
     }
 
-    /// The application was composed again from `version`; `unapplied` is what
+    /// The application was composed again from `version`; `unapplied_configuration` is what
     /// the later application configured that the restart did not apply, and `raised` why a
     /// reassemble raised to it.
     #[must_use]

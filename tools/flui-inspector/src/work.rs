@@ -382,8 +382,8 @@ impl Sheet {
         &self.segments[first.min(last)..last]
     }
 
-    /// What is drawn at `x`, `y` of a chart that shows `shown`. Of bars that lie over each other
-    /// the shortest, since a short one is drawn over a long one.
+    /// What is drawn at `x`, `y` of a chart that shows `visible_part`. Of bars that lie over each
+    /// other the shortest, since a short one is drawn over a long one.
     pub(crate) fn mark_at(&self, visible_part: &VisiblePart, x: f64, y: f64) -> Option<Mark> {
         if y < AXIS {
             return None;
@@ -591,7 +591,7 @@ impl Sheet {
         }
     }
 
-    /// What `answered` was, and how long it waited for its picture.
+    /// What `answered_input` was, and how long it waited for its picture.
     fn told_of_input(&self, answered_input: &AnsweredInput) -> BarDetail {
         let AnsweredInput { input, answer } = answered_input;
         let (value, of) = match *answer {
@@ -729,7 +729,7 @@ impl Sheet {
         fit(self.last_with_work()?, width)
     }
 
-    /// The last segment with work of its own on a chart `width` wide that shows `shown`.
+    /// The last segment with work of its own on a chart `width` wide that shows `visible_part`.
     pub(crate) fn last_shown(
         &self,
         visible_part: &VisiblePart,

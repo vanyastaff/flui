@@ -311,7 +311,7 @@ impl ResizeSync {
     }
 
     /// The frame that `repainted` ended at `now`, however its handler returned: its
-    /// request is answered once what it has `drawn` is shown. Where nothing is on its
+    /// request is answered once what it has `drawn_frame` is shown. Where nothing is on its
     /// way, or the server does not say which presents it completes, it is answered
     /// now; and where the frame drew nothing yet, a later one answers it.
     pub(crate) fn frame_ends(

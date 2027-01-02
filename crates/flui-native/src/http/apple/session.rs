@@ -461,7 +461,7 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> TransferMetrics {
 }
 
 /// The [`HttpError`] an `NSError` stands for, for a task that got as far as
-/// `reached`: by its code in `NSURLErrorDomain`, else a failed connection.
+/// `stage`: by its code in `NSURLErrorDomain`, else a failed connection.
 fn failure(error: &NSError, stage: ResponseStage) -> HttpError {
     let detail = error.localizedDescription().to_string();
     if error.domain().to_string() != "NSURLErrorDomain" {

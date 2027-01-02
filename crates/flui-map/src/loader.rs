@@ -81,7 +81,8 @@ impl Default for Depot {
 }
 
 impl Depot {
-    /// A view of the tiles of `source` made into `wanted`, which calls `came` each time one is here.
+    /// A view of the tiles of `source` made into `format`, which calls `came` each time one is
+    /// here.
     pub(crate) fn view(
         self: &Rc<Self>,
         source: &TileSource,

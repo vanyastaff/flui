@@ -107,7 +107,7 @@ impl PartialEq for Look {
 }
 
 impl Look {
-    /// A look at `tree` with `chosen` in it, which says `absent` until there is a scene.
+    /// A look at `tree` with `chosen_item` in it, which says `absent` until there is a scene.
     pub(crate) fn at(
         ctx: &dyn LifecycleContext,
         tree: TreeKind,

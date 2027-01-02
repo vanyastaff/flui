@@ -155,7 +155,7 @@ impl ChildBlocks {
         }
     }
 
-    /// Adds `walked`, what the walk learned of the child in `slot` it just came to and the reach
+    /// Adds `report`, what the walk learned of the child in `slot` it just came to and the reach
     /// cache keeps.
     pub(super) fn learn(&mut self, slot: usize, report: WalkReport) {
         let Some((block, next)) = &mut self.walking else {

@@ -290,8 +290,8 @@ pub(crate) struct Sync {
     pub(crate) refused: Vec<Finding>,
 }
 
-/// Copies every skill in `shipped` into `root`'s [`SYNC_DIR`] and removes the copies no skill
-/// in it names.
+/// Copies every skill in `dependency_skills` into `root`'s [`SYNC_DIR`] and removes the copies no
+/// skill in it names.
 pub(crate) fn sync(root: &Path, dependency_skills: &[DependencySkill]) -> Sync {
     let target = root.join(SYNC_DIR);
     let mut done = Sync::default();
@@ -356,7 +356,7 @@ pub(crate) struct Check {
     pub(crate) missing: Vec<DependencySkill>,
 }
 
-/// Compares the copies in `root`'s [`SYNC_DIR`] with `shipped`.
+/// Compares the copies in `root`'s [`SYNC_DIR`] with `dependency_skills`.
 pub(crate) fn check(root: &Path, dependency_skills: &[DependencySkill]) -> Check {
     let target = root.join(SYNC_DIR);
     let mut found = Check::default();

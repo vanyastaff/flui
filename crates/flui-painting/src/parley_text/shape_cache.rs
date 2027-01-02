@@ -1106,10 +1106,10 @@ impl ShapeCache {
             .is_some_and(|text| text.has_lines())
     }
 
-    /// Offers `paragraph`, just laid out from `spec` and validated, and `made` as it says. A text
-    /// is kept the second time it is shaped, and a further layout of a kept one the second time it is
-    /// laid out so, or at once where that took a shaping, within the bounds; the paragraph's layout is then
-    /// shared with the cache.
+    /// Offers `paragraph`, just laid out from `spec` and validated, and `paragraph_origin` as it
+    /// says. A text is kept the second time it is shaped, and a further layout of a kept one the
+    /// second time it is laid out so, or at once where that took a shaping, within the bounds; the
+    /// paragraph's layout is then shared with the cache.
     pub(super) fn offer(
         &mut self,
         hashes: SpecHashes,

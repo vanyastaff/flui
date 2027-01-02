@@ -54,7 +54,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Shows `shown` in a window until that is closed.
+/// Shows `shown_subject` in a window until that is closed.
 fn show(shown_subject: ShownSubject) -> Result<(), Error> {
     let find: Box<dyn Fn() -> Result<Credentials, Error> + Send + Sync> = match shown_subject {
         ShownSubject::Trace(dir) => {

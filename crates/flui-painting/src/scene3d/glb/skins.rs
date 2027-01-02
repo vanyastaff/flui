@@ -13,8 +13,8 @@ use super::{
 /// The joints of all the skins of a file: as many as a vertex can name in one.
 const MAX_JOINTS: usize = 1 << 16;
 
-/// The skins `root` lists, by their index in the file. One that no instance of `placed` follows has no
-/// joints: what it says may be of another scene.
+/// The skins `root` lists, by their index in the file. One that no instance of `placed_nodes`
+/// follows has no joints: what it says may be of another scene.
 pub(super) fn read_skins(
     root: &JsonObject,
     buffers: &Buffers<'_>,

@@ -725,7 +725,7 @@ mod tests {
         read(&tree, &Mix::default(), None)
     }
 
-    /// The moves `shown` offers by a tap, each with how many elements it may be done on.
+    /// The moves `window_view` offers by a tap, each with how many elements it may be done on.
     fn taps(window_view: &WindowView) -> Vec<(super::Move, usize)> {
         let taps = window_view
             .offers

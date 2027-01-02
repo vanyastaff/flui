@@ -297,7 +297,7 @@ impl CodeReload {
     }
 
     /// The restart `due` composed the application (§4 step 4): later versions
-    /// of its layout reassemble, and `unapplied` and its raise are reported.
+    /// of its layout reassemble, and `unapplied_configuration` and its raise are reported.
     pub(crate) fn restarted(
         &self,
         due: DueRestart,

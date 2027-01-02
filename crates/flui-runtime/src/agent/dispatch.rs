@@ -327,7 +327,7 @@ fn read_memory(shared: &Shared) -> AppMemoryReading {
     ))
 }
 
-/// Start `admitted` at `now`, for a conversation admitted as `role`.
+/// Start `admitted_request` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
     role: ClientRole,

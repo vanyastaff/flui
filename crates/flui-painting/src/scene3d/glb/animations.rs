@@ -16,7 +16,7 @@ use super::{
 /// keyed ten times a second. Many channels may name one accessor, so the bytes of a file do not bound it.
 const MAX_ANIMATION_VECTORS: usize = MAX_VECTORS;
 
-/// The animations `root` lists, for the nodes `placed`.
+/// The animations `root` lists, for the nodes `placed_nodes`.
 ///
 /// A channel whose target names no node, or a property that has no place here (one of an extension, or the
 /// `weights` of a node without morph targets), moves nothing, and one of a node outside the scene has nothing

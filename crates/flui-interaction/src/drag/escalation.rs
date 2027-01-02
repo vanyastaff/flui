@@ -173,7 +173,7 @@ pub(super) fn os_request(
     session: SessionRef,
 ) -> OsDragRequest {
     let SessionOffer { terms, positions } = session_offer;
-    // The identity is the terms' last representation, after the `offered`
+    // The identity is the terms' last representation, after the `session_offer`
     // ones.
     let serialized = positions.len();
     let end = OsEnd {

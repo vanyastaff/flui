@@ -311,7 +311,7 @@ impl std::fmt::Debug for WaylandWindow {
     }
 }
 
-/// The window's state as `applied` and the compositor describe it.
+/// The window's state as `applied_state` and the compositor describe it.
 struct Sample<'a> {
     applied_state: &'a AppliedState,
     displays: &'a dyn WaylandDisplays,

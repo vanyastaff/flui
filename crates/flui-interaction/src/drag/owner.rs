@@ -788,7 +788,7 @@ impl DragOwner {
             .flatten()
     }
 
-    /// The receiver that accepted `hovered`'s last move went away: nothing
+    /// The receiver that accepted `hovering_drag`'s last move went away: nothing
     /// would take a drop now, and the OS is told so for an offer.
     fn accepting_gone(&self, hovering_drag: HoveringDrag) {
         match hovering_drag {

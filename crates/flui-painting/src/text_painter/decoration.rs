@@ -331,8 +331,8 @@ const MAX_PATTERN_STEPS: f64 = 4096.0;
 /// dot or dash, and the line is drawn solid.
 const MIN_PATTERN_RESOLUTION: f64 = 16.0;
 
-/// Records the lines of `ruled` this pass draws, with what `fills` holds, for a paragraph with
-/// its top-left at `offset`.
+/// Records the lines of `ruled_stretch` this pass draws, with what `fills` holds, for a paragraph
+/// with its top-left at `offset`.
 pub(super) fn draw(
     canvas: &mut Canvas,
     ruled_stretches: &[RuledStretch],

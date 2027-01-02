@@ -1241,7 +1241,7 @@ impl DecodedImages {
         first.resume();
     }
 
-    /// Keeps `decoded` as the entry under `key` within the budget, and
+    /// Keeps `decode_result` as the entry under `key` within the budget, and
     /// returns what answers the load: the entry kept in its place when it
     /// answers another source size or holds more pixels, else the decode.
     /// `keeps_bytes` is false for a load admitted before memory pressure,

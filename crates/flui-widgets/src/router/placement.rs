@@ -238,7 +238,7 @@ impl<R: Routable> RouterShared<R> {
         runs
     }
 
-    /// The page that shows `shown` on the outer navigator (`placement`
+    /// The page that shows `page_contents` on the outer navigator (`placement`
     /// `None`) or on the one `placement` registered, built from `route`: the
     /// entry itself, or the bottom entry of the run whose shell it is.
     pub(super) fn level_page(
@@ -1077,7 +1077,7 @@ impl<R: Routable> RouterShared<R> {
         self.commit_switch(entries, started, Vec::new(), None)
     }
 
-    /// [`commit`](Self::commit) of an edit that parks `parked` and may add an
+    /// [`commit`](Self::commit) of an edit that parks `parked_entries` and may add an
     /// entry that owns `result`.
     pub(super) fn commit_switch(
         &self,

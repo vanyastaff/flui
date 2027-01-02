@@ -146,7 +146,7 @@ impl<S: Stack> Service<S> {
         }
     }
 
-    /// Has the server of `request` asked for it, and whether `asked` holds.
+    /// Has the server of `request` asked for it, and whether `revalidation` holds.
     fn ask(
         self: &Arc<Self>,
         request: HttpRequest,
@@ -337,7 +337,7 @@ impl<S: Stack> Service<S> {
         }
     }
 
-    /// Sends `request` once, with the question whether `asked` holds.
+    /// Sends `request` once, with the question whether `revalidation` holds.
     fn hop<'a>(
         &self,
         request: &mut HttpRequest,

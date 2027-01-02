@@ -345,7 +345,7 @@ impl PassStamp {
 }
 
 /// When each of `passes`, their stamps in ticks of `period_ns` nanoseconds,
-/// ran within `stamped`'s frame: those whose pair is a time, in the order they
+/// ran within `timestamped_frame`'s frame: those whose pair is a time, in the order they
 /// began.
 fn pass_times(
     timestamped_frame: TimestampedFrame,
@@ -751,7 +751,7 @@ impl GpuTimestamps {
         }
     }
 
-    /// Takes a readback of the entry `index`: publishes what `stamped`'s
+    /// Takes a readback of the entry `index`: publishes what `timestamped_frame`'s
     /// frame has to tell, and keeps the values it read for the entry's next
     /// frames to tell their stamps from. A frame that wrote a query whose
     /// last value is not known publishes nothing.
@@ -766,7 +766,7 @@ impl GpuTimestamps {
         self.entries[index].last.keep(resolved, queries);
     }
 
-    /// The earliest begin and the latest end of `stamped`'s passes, or `None`
+    /// The earliest begin and the latest end of `timestamped_frame`'s passes, or `None`
     /// when a stamp the time rests on is missing. Every pass writes its
     /// begin; only one that drew nothing may lack its end (on an Apple M1 a
     /// pass that only clears does). A frame timed without the stamp of a pass
@@ -794,7 +794,7 @@ impl GpuTimestamps {
         kept_pair(first, last).map(|_| (first, last))
     }
 
-    /// Publishes what the resolved stamps of `stamped`'s frame hold: its GPU
+    /// Publishes what the resolved stamps of `timestamped_frame`'s frame hold: its GPU
     /// time, and the times of its passes when it was encoded under the
     /// current arm.
     fn publish_stamps(

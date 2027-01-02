@@ -143,7 +143,7 @@ pub(crate) fn claim(mark: Mark, payload: &(dyn Any + Send)) -> LocationSlot {
     }
 }
 
-/// Record that `payload`, located at `located`, is about to be resumed on
+/// Record that `payload`, located at `location`, is about to be resumed on
 /// this thread, so the next catch claims it.
 #[cfg_attr(not(debug_assertions), inline)]
 #[cfg_attr(debug_assertions, cold, inline(never))]

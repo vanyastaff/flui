@@ -208,7 +208,7 @@ fn receiver(
     (receiver_log, anchor)
 }
 
-/// A receiver that records into `seen`, so several receivers share one order.
+/// A receiver that records into `receiver_log`, so several receivers share one order.
 fn receiver_into(
     receiver_log: &Rc<ReceiverLog>,
     answer: Option<TransferActions>,

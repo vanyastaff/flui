@@ -151,7 +151,7 @@ impl HeadlessHost {
     }
 
     /// How long a host's loop waits before its next frame: the list's
-    /// [wake](UnsettledCauses::wake), from now ([`unsettled`](Self::unsettled), which
+    /// [wake](UnsettledCauses::wake), from now ([`unsettled_causes`](Self::unsettled_causes), which
     /// asks each covered window for the frame it owes first). `None` when the
     /// loop would wait for input alone.
     #[must_use]
@@ -344,7 +344,7 @@ impl HeadlessHost {
     }
 
     /// Pump frames of `frame` until the host's list
-    /// ([`unsettled`](Self::unsettled)) names no cause, at most `max_frames`
+    /// ([`unsettled_causes`](Self::unsettled_causes)) names no cause, at most `max_frames`
     /// of them. Returns how many frames it took. A wait an agent parked is no
     /// cause: its deadline only wakes the loop.
     ///

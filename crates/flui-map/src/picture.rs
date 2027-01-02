@@ -59,8 +59,8 @@ impl Part {
     }
 }
 
-/// Lists into `drawn` what shows `cells`, a level of a map, where `here` tells how much of a
-/// cell's own tile is seen, `None` where it is not here. What was in `drawn` is gone.
+/// Lists into `drawn_pictures` what shows `cells`, a level of a map, where `here` tells how much of
+/// a cell's own tile is seen, `None` where it is not here. What was in `drawn_pictures` is gone.
 ///
 /// Where a tile lacks, the nearest one above it that is here shows the place, softer, and those of
 /// the four below that are here lie over it. A source that is `see_through` has neither: they would

@@ -98,7 +98,7 @@ impl KeptText {
         gone.is_some()
     }
 
-    /// Keeps `layout` too, of a spec [`held`](Self::held) had none for, in the room
+    /// Keeps `layout` too, of a spec [`lookup`](Self::lookup) had none for, in the room
     /// [`make_room`](Self::make_room) made.
     pub(super) fn keep(&mut self, layout: KeptParagraph) {
         self.layouts.push(layout);

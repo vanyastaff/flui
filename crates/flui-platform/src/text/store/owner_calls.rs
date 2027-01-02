@@ -212,7 +212,7 @@ impl OwnerCalls {
     }
 
     /// Keep `payload`, the panic of a call that began while the thread was
-    /// `unwinding` (or not), and `parked`, what that call left in a gate, in
+    /// `unwinding` (or not), and `held_failure`, what that call left in a gate, in
     /// the order they happened. A failure parked before the call's panic
     /// came first. One parked while the thread was unwinding, by a call that
     /// began outside an unwind, is taken to come from the cleanup of the

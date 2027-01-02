@@ -287,7 +287,7 @@ impl Map {
         self.screens.len()
     }
 
-    /// The app opened on `shown`.
+    /// The app opened on `window_view`.
     pub(super) fn opened(&mut self, window_view: &WindowView) {
         self.first = Some(First {
             at: (window_view.screen, window_view.state),
@@ -297,7 +297,7 @@ impl Map {
         self.see(window_view);
     }
 
-    /// `shown` is what is on now. Whether that screen was never seen before.
+    /// `window_view` is what is on now. Whether that screen was never seen before.
     ///
     /// What was offered on that screen before, was never tried and is offered no more is forgotten: no
     /// way leads back for it.

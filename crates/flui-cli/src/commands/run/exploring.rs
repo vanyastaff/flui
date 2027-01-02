@@ -146,7 +146,7 @@ pub(in crate::commands) fn brief(text: &impl ToString) -> String {
     text
 }
 
-/// `found` as a client of the run reads it, in an application whose binary is `binary`.
+/// `found_defect` as a client of the run reads it, in an application whose binary is `binary`.
 pub(in crate::commands) fn failure_told(found_defect: &FoundDefect, binary: &str) -> FoundFailure {
     let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
     let mut failure = FoundFailure::default();

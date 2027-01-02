@@ -213,7 +213,7 @@ enum Phase {
     Unshown,
     /// A layout showed the rows, and every change since is settled.
     Settled,
-    /// A layout took `shown` before it changed anything, and none has returned since; the
+    /// A layout took `visible_point` before it changed anything, and none has returned since; the
     /// latest of them ran at `offset`.
     Changing {
         visible_point: VisiblePoint,

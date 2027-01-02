@@ -333,7 +333,7 @@ impl Trace {
         steps
     }
 
-    /// The elements a window published as it `shown`; none where the trace holds none.
+    /// The elements a window published as it `window_evidence`; none where the trace holds none.
     ///
     /// # Errors
     ///
@@ -359,7 +359,7 @@ impl Trace {
             .map_err(|error| Error::unreadable(&path, format!("not a window's tree: {error}")))
     }
 
-    /// The pixels of a window as it `shown`; none where the trace holds none.
+    /// The pixels of a window as it `window_evidence`; none where the trace holds none.
     ///
     /// # Errors
     ///

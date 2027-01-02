@@ -810,7 +810,7 @@ enum CompanionFailure {
     Unplaced,
 }
 
-/// The published node the companion registered on `mounted`'s link names for
+/// The published node the companion registered on `mounted_copy`'s link names for
 /// `command`.
 fn companion_node<M>(
     mounted_copy: &mut MountedCopy<M>,

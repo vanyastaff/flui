@@ -124,14 +124,14 @@ fn glyph_render(document: SvgDocument) -> GlyphRender {
     }
 }
 
-/// Whether `drawn` is the red square in colour, read once.
+/// Whether `glyph_render` is the red square in colour, read once.
 fn draws_red(glyph_render: &GlyphRender) -> bool {
     glyph_render.centre == Some([255, 0, 0, 255])
         && glyph_render.refused == 0
         && glyph_render.colour
 }
 
-/// Whether `drawn` is the outline of a glyph refused once, the face naming
+/// Whether `glyph_render` is the outline of a glyph refused once, the face naming
 /// it no colour glyph.
 fn refused(glyph_render: &GlyphRender) -> bool {
     glyph_render.outline && glyph_render.refused == 1 && !glyph_render.colour

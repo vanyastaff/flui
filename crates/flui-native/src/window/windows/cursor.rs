@@ -234,7 +234,7 @@ pub(crate) fn hold(
     Ok(pointer_hold)
 }
 
-/// Clip the pointer as `held` says, where `hwnd`'s client area is now: what a
+/// Clip the pointer as `pointer_hold` says, where `hwnd`'s client area is now: what a
 /// window holding the pointer does after it moved, resized or changed scale.
 /// A lock point the client area no longer reaches, or that no display shows,
 /// is moved to the nearest pixel of the client area a display shows, so the

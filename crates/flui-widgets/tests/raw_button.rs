@@ -324,7 +324,7 @@ impl StatelessView for WrapperButton {
     }
 }
 
-/// A button over `child`, made as `made` says; `on_pressed` absent disables it.
+/// A button over `child`, made as `kind` says; `on_pressed` absent disables it.
 fn button(kind: ButtonKind, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
     match kind {
         ButtonKind::Raw => {

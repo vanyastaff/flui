@@ -186,7 +186,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
     /// rows a revision still holds are copied, which clones their nodes.
     ///
     /// A `Clone` that panics leaves the rows as they were, and the copies made so far kept by
-    /// `retired`.
+    /// `retired_model_values`.
     pub(super) fn unshare(&mut self, retired_model_values: &RetiredModelValues) {
         if let Some(current) = self.current.take() {
             // The last holder of a revision drops the nodes of its index.

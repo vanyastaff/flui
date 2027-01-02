@@ -559,8 +559,8 @@ impl<'a> Run<'a> {
         row_snapshots
     }
 
-    /// Takes the header that stands away from its own place out of `shown`, after holding it to
-    /// where a header sticks: at the top, or as far above it as the next section pushes it.
+    /// Takes the header that stands away from its own place out of `row_snapshots`, after holding
+    /// it to where a header sticks: at the top, or as far above it as the next section pushes it.
     fn unstick(&self, row_snapshots: &mut Vec<RowSnapshot>) -> Option<RowSnapshot> {
         let extent = |row: &RowSnapshot| f64::from(self.model.rows[row.index].extent);
         if let [header] = row_snapshots.as_mut_slice() {

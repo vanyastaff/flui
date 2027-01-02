@@ -192,7 +192,7 @@ impl Doc {
     }
 
     /// Takes the line breaks a session wrote as a field of `lines` takes them
-    /// from any other outside source ([`admitted`]). `replaced` holds what it
+    /// from any other outside source ([`admitted`]). `replaced_ranges` holds what it
     /// wrote, and what is left of it after; every other break is the application's own and stays.
     fn admit_breaks(
         &mut self,
@@ -254,7 +254,7 @@ impl Doc {
             })
     }
 
-    /// Replaces `range` with `text` and notes the place in `replaced`. The
+    /// Replaces `range` with `text` and notes the place in `replaced_ranges`. The
     /// copy written to is text alone; [`ReplacedRanges::apply`] settles its
     /// placeholders when the lock is released.
     fn replace(
@@ -747,7 +747,8 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
-    /// `replaced` is what the session wrote, of which the field may not take the line breaks.
+    /// `replaced_ranges` is what the session wrote, of which the field may not take the line
+    /// breaks.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or

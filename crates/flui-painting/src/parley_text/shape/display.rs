@@ -380,8 +380,8 @@ impl Painting {
         self.collect(glyph_run, down, None, glyphs);
     }
 
-    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
-    /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
+    /// [`add`](Self::add) of the glyphs `placement` says are drawn, each where and with the fill it
+    /// says: a run for each stretch of one. Answers how many of `placement` are the run's.
     fn add_some(
         &mut self,
         glyph_run: &KeptRun<'_>,

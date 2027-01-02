@@ -177,7 +177,7 @@ impl<'l> ShownLine<'l> {
         })
     }
 
-    /// Adds to `placed`, for each glyph of the line in the order its runs come in, what `place`
+    /// Adds to `placements`, for each glyph of the line in the order its runs come in, what `place`
     /// makes of the byte its cluster starts at and how far it is moved: `across` until what is
     /// hidden, and past it by what the ellipsis is wider than that. `None` for a hidden one.
     /// Answers where the ellipsis stands.

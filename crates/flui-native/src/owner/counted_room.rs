@@ -66,7 +66,7 @@ impl CountedRoom {
         }
     }
 
-    /// A frame of the window has `begun` at `now`: with room or, as an overrun,
+    /// A frame of the window has `frame_start` at `now`: with room or, as an overrun,
     /// without, and then what its present lacks stays unpaid.
     pub(crate) fn on_frame_started(&mut self, frame_start: FrameStart, now: Instant) {
         self.turns.on_frame_started(frame_start.start, now);

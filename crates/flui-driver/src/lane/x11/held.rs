@@ -514,9 +514,9 @@ impl HeldInput {
     }
 
     /// Send `stroke` through `send`, recording it once the server took it, and saying it in
-    /// `delivered` where it reaches the app ([`OsInput`]: a press or a release, never a mapping or
-    /// a wait); then wait for its echo through `echo`. A press is held, and a mapping kept to be
-    /// emptied, even when its echo never comes.
+    /// `delivery_count` where it reaches the app ([`OsInput`]: a press or a release, never a
+    /// mapping or a wait); then wait for its echo through `echo`. A press is held, and a mapping
+    /// kept to be emptied, even when its echo never comes.
     ///
     /// # Errors
     ///
@@ -660,7 +660,7 @@ impl HeldButtons {
     }
 
     /// Press (`pressed`) or release `button` through `send`, recording it and saying it in
-    /// `delivered` once the server took it; then wait for its echo through `echo`.
+    /// `delivery_count` once the server took it; then wait for its echo through `echo`.
     ///
     /// # Errors
     ///

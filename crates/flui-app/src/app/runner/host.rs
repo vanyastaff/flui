@@ -1573,7 +1573,7 @@ impl flui_native::AppHandler for RunnerHandler {
         });
     }
 
-    /// The links of `opened` the application declares no scheme or domain
+    /// The links of `opened_items` the application declares no scheme or domain
     /// for ([`OpenRouting::refused_links`](super::opened::OpenRouting::refused_links)).
     /// `None` when asking panics (a log subscriber's panic while a link is
     /// parsed): this run then ends, and the launch belongs to the process

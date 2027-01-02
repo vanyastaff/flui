@@ -2010,7 +2010,7 @@ pub(crate) mod surfaces {
     pub(crate) struct FrameBuffer(BufferLease);
 
     impl FrameBuffer {
-        /// The user data of a buffer whose release clears `lent`.
+        /// The user data of a buffer whose release clears `buffer_lease`.
         fn new(buffer_lease: &BufferLease) -> Self {
             Self(buffer_lease.clone())
         }
@@ -2025,7 +2025,7 @@ pub(crate) mod surfaces {
 
     impl ShmBuffer {
         /// A buffer of `width` by `height` ARGB8888 pixels, whose release
-        /// clears `lent`; `None` where the memory cannot be had.
+        /// clears `buffer_lease`; `None` where the memory cannot be had.
         fn try_new(
             shm: &WlShm,
             queue: &QueueHandle<WaylandState>,

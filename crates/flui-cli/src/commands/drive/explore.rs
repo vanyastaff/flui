@@ -286,7 +286,8 @@ impl Tests {
         })
     }
 
-    /// Writes each of `found` to its file. One that cannot be written keeps none of the others back.
+    /// Writes each of `found_defects` to its file. One that cannot be written keeps none of the
+    /// others back.
     ///
     /// # Errors
     ///
@@ -333,7 +334,7 @@ fn tested_package(file: &Path) -> Option<PathBuf> {
     is_run.then(|| nearest.canonicalize().ok()).flatten()
 }
 
-/// Writes the test `name` of `found` to `file`, and says so.
+/// Writes the test `name` of `found_defect` to `file`, and says so.
 fn written(file: &Path, name: &str, found_defect: &FoundDefect, launch: &str) -> CliResult<()> {
     let source = found_defect
         .to_test(&CodegenOptions::new(name, launch))

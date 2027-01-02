@@ -1114,7 +1114,7 @@ reference or not, and drops no change for that no test of it did (ADR-0610 §4).
 would prompt (the `create` wizard) or read hot-keys (`run`) consults it and
 fails with `CliError::NonInteractive` (exit 7) and a hint instead of blocking.
 A CI job that forgot the project name gets a one-line fix, not a hung runner.
-`flui test --review` lists what it would have asked of, says by `ui::unattended()` why it did not ask, and
+`flui test --review` lists what it would have asked of, says by `ui::no_prompt_reason()` why it did not ask, and
 exits 1.
 
 ### Exit codes are a contract

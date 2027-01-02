@@ -250,7 +250,7 @@ impl Pointer {
     }
 
     /// Post each of `events` through `post`, recording each once it went out, and saying in
-    /// `delivered` each press and release ([`OsInput`]).
+    /// `delivery_count` each press and release ([`OsInput`]).
     ///
     /// # Errors
     ///

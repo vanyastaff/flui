@@ -1495,8 +1495,9 @@ fn shown<'r>(run: &'r RunningApp<'_, '_>, element: ElementId) -> Option<&'r Node
     nodes.find(|node| node.id == element)
 }
 
-/// `given`, and each other argument that is taken half of the time as it is filled and otherwise at one of its
-/// samples: what goes wrong for one value alone is found by the first, what does for two by the others.
+/// `argument`, and each other argument that is taken half of the time as it is filled and otherwise
+/// at one of its samples: what goes wrong for one value alone is found by the first, what does for
+/// two by the others.
 fn draw(rng: &mut Rng, takes: &[ArgumentForm], argument: &SampleArgument) -> Samples {
     let mut drawn = Samples::new();
     for form in takes {

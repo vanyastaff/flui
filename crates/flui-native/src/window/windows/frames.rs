@@ -146,8 +146,8 @@ impl FrameRoom {
     }
 }
 
-/// The request of a frame that starts now as `begun` says, where that knows its refresh; with the
-/// compositor's last and next one, where the desktop window manager reports them, and the event
+/// The request of a frame that starts now as `frame_start` says, where that knows its refresh; with
+/// the compositor's last and next one, where the desktop window manager reports them, and the event
 /// clock's reading otherwise.
 fn frame_request(frame_start: Option<FrameStart>) -> FrameRequest {
     let otherwise = || {

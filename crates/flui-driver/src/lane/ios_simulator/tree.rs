@@ -1020,7 +1020,7 @@ pub fn locate(screen: &HostScreen, wanted: &ScreenElement) -> Result<Vec<usize>>
     }
 }
 
-/// What a press answers when the one element that reads as `what` was found on a read that `cut`
+/// What a press answers when the one element that reads as `what` was found on a read that `cutoff`
 /// stopped short: ambiguous, since a second may sit in the part not read, with a retry when a
 /// read again may see that part ([`WalkCutoff::repeats`] says it cannot).
 fn short_read_refusal(what: &str, cutoff: WalkCutoff) -> Error {

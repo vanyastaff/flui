@@ -124,8 +124,8 @@ pub fn guard_report(watcher: Watcher) -> Option<&'static str> {
     }
 }
 
-/// What `observed` was, for people, when it is not the lane's own, the driver's process being
-/// `own_pid`; `None` for the lane's own.
+/// What `observed_tap_event` was, for people, when it is not the lane's own, the driver's process
+/// being `own_pid`; `None` for the lane's own.
 #[must_use]
 pub fn foreign(observed_tap_event: ObservedTapEvent, own_pid: u32) -> Option<&'static str> {
     let ours = !SHARED_STATES.contains(&observed_tap_event.source_state)

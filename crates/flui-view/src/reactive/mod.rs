@@ -365,8 +365,8 @@ impl Reactive {
         CreationSite::KEPT && (has_trail || is_trail_logged())
     }
 
-    /// Say in the window's trail what `ran` at `site`, and in the log on the trail's target: the
-    /// framework's own code at TRACE, since a person follows the application's. Called
+    /// Say in the window's trail what `trail_step` at `site`, and in the log on the trail's target:
+    /// the framework's own code at TRACE, since a person follows the application's. Called
     /// with nothing of the graph borrowed: a subscriber is user code, and one that panics keeps
     /// neither the handler from running nor the write from being told.
     pub(crate) fn ran(&self, site: CreationSite, trail_step: TrailStep) {

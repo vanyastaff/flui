@@ -150,7 +150,7 @@ impl Display for NoPromptReason {
     }
 }
 
-/// `true` when the CLI may prompt or read hot-keys: nothing is [`unattended`].
+/// `true` when the CLI may prompt or read hot-keys: nothing is [`no_prompt_reason`].
 pub(crate) fn is_interactive() -> bool {
     no_prompt_reason().is_none()
 }

@@ -156,7 +156,7 @@ mod foundation {
 
     /// What the bookmark `payload` resolves to: the file's path while its
     /// access is held, a fresher bookmark when Foundation called it stale.
-    /// No scope is started once nobody waits (`waited`). Off the main thread
+    /// No scope is started once nobody waits (`wait_flag`). Off the main thread
     /// only.
     fn resolve(payload: &[u8], wait_flag: &WaitFlag) -> GrantResult {
         let data = NSData::with_bytes(payload);

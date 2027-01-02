@@ -313,7 +313,7 @@ impl SwapChainRoom {
         serve_sent_messages();
     }
 
-    /// A frame has `begun` at `now` ([`CountedRoom::on_frame_started`]).
+    /// A frame has `frame_start` at `now` ([`CountedRoom::on_frame_started`]).
     pub(crate) fn on_frame_started(&self, frame_start: FrameStart, now: Instant) {
         let mut kept = self.0.lock();
         kept.period = frame_start.pace.map(FramePace::refresh);

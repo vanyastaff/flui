@@ -379,7 +379,7 @@ type Turn = (
     Option<Result<Sheet, Refusal>>,
 );
 
-/// The window `sight` names, if it is to be read, then what the app tells of `chosen`, if it
+/// The window `sight` names, if it is to be read, then what the app tells of `chosen_item`, if it
 /// `asks_of_it`, and then the time line it `records`, if that is asked or called off.
 fn read(
     subject: &mut Subject,

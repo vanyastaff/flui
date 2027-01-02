@@ -45,7 +45,7 @@ impl LevelRoutes {
         self.routes.0.is_empty()
     }
 
-    /// `entries`, with what of `parked` is parked in their runs below the first
+    /// `entries`, with what of `parked_entries` is parked in their runs below the first
     /// `above`, each with what is parked inside it. Runs no user code.
     fn of<R: Routable>(
         parked_entries: &[ParkedEntries<R>],

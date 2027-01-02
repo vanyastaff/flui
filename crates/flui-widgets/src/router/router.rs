@@ -1807,7 +1807,7 @@ impl Drop for SuppressNavBlocker<'_> {
     }
 }
 
-/// The keys (and revisions) of `stack`, bottom to top, then those of `parked`.
+/// The keys (and revisions) of `stack`, bottom to top, then those of `parked_entries`.
 fn all_keys<'a, R>(
     stack: &'a [RouterEntry<R>],
     parked_entries: &'a [ParkedEntries<R>],

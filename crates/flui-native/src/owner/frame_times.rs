@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    /// The frames that `told` measures, as the number of the start and milliseconds.
+    /// The frames that `frame_readings` measures, as the number of the start and milliseconds.
     fn measured(frame_readings: &[FrameReading]) -> Vec<(u32, u64)> {
         let (mut times, origin) = (FrameTimes::default(), Instant::now());
         let at = |ms| origin + Duration::from_millis(ms);

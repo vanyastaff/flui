@@ -28,7 +28,7 @@ pub struct ReadingPlace {
 struct Step {
     rank: i32,
     slot: usize,
-    entry_step: EntryStep,
+    entry: EntryStep,
 }
 
 /// What a step enters at its slot. The parent's own content is read before the child it precedes.
@@ -52,7 +52,7 @@ impl ReadingPlace {
         self.way.push(Step {
             rank,
             slot,
-            entry_step: EntryStep::Child,
+            entry: EntryStep::Child,
         });
     }
 
@@ -62,7 +62,7 @@ impl ReadingPlace {
         self.way.push(Step {
             rank: 0,
             slot,
-            entry_step: EntryStep::Content(nth),
+            entry: EntryStep::Content(nth),
         });
     }
 }

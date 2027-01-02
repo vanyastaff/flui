@@ -135,7 +135,7 @@ impl<R: Routable> RouterShared<R> {
         inside
     }
 
-    /// Whether what `shown` stands for is in a slot that is not shown: parked,
+    /// Whether what `page_contents` stands for is in a slot that is not shown: parked,
     /// or below the top entry's.
     pub(super) fn slot_is_hidden(&self, page_contents: PageContents) -> bool {
         let beside = {

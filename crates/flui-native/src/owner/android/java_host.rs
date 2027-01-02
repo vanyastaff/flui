@@ -59,7 +59,7 @@ pub(crate) struct ClassLookup {
     pub(crate) owns_queues: bool,
 }
 
-/// Whether the platform may start over the classes `found` describes.
+/// Whether the platform may start over the classes `class_lookup` describes.
 ///
 /// # Errors
 ///

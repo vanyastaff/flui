@@ -768,7 +768,7 @@ impl Subject {
         })
     }
 
-    /// Has the app tell no more of the window that was `followed`.
+    /// Has the app tell no more of the window that was `followed_window`.
     fn leave(&mut self, followed_window: FollowedWindow) {
         let FollowedWindow {
             window,

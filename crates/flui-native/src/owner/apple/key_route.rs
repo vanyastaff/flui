@@ -216,7 +216,7 @@ impl<E> Default for KeyRoute<E> {
 }
 
 impl<E: Clone + PartialEq> KeyRoute<E> {
-    /// AppKit asks whether the view acts for `asked`, while `current` is the event the
+    /// AppKit asks whether the view acts for `key_question`, while `current` is the event the
     /// application is handling: the answer.
     ///
     /// `content` gives the key to the input method or the handler, and `bar` offers it

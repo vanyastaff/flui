@@ -155,7 +155,8 @@ impl ProcessRestart {
         Ok(Reload::from(ReloadReply::Failed(errors)))
     }
 
-    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
+    /// Whether `child` runs the content `staged_build` staged: the same bytes, whichever build
+    /// wrote them.
     fn runs(&self, staged_build: &StagedBuild, child: Option<&AppChild>) -> bool {
         child.is_some() && self.started.as_ref() == Some(&staged_build.staged)
     }
@@ -185,7 +186,7 @@ impl ProcessRestart {
         }
     }
 
-    /// Start the copy `built` staged into `child`.
+    /// Start the copy `staged_build` staged into `child`.
     fn spawn(&mut self, staged_build: &StagedBuild, child: &mut Option<AppChild>) -> CliResult<()> {
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self

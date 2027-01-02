@@ -33,7 +33,8 @@ pub(super) struct PlacementDiff {
     kept: Vec<SemanticsId>,
 }
 
-/// Decides where the space of every node of `assembled` lies, and finds the subtrees that stay.
+/// Decides where the space of every node of `assembled_semantics` lies, and finds the subtrees that
+/// stay.
 ///
 /// `last` is the tree of the last pass, which still holds every node it had.
 pub(super) fn place(
@@ -197,8 +198,8 @@ fn identity_of(source: SemanticsSource, regions: &RegionIdentities) -> Accessibi
     }
 }
 
-/// Makes `assembled` the owner's tree, around the subtrees of the last one that [`place`] found in
-/// it. Returns the nodes that left, whose handlers are the caller's to drop.
+/// Makes `assembled_semantics` the owner's tree, around the subtrees of the last one that [`place`]
+/// found in it. Returns the nodes that left, whose handlers are the caller's to drop.
 pub(super) fn replace_tree(
     owner: &mut SemanticsOwner,
     assembled_semantics: AssembledSemantics<'_>,
