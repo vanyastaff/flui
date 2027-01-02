@@ -170,9 +170,7 @@ impl<T: 'static> SubscribedChannel for SharedListenable<T> {
 
 impl<T: 'static> Listenable for SharedListenable<T> {
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.admit(NotificationCallback::relay(Rc::new(
-            move |(): &(), recovery: &mut crate::panic::RecoveryScope<'_>| relay(recovery),
-        )))
+        self.admit(NotificationCallback::plain_relay(relay))
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
