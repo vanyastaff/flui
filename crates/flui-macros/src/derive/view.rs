@@ -335,10 +335,21 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                     ::core::option::Option::None
                 };
                 // A view with no fields builds from what the framework tracks alone.
+                // With two or more fields, check `compares()` on every field before running any
+                // `same()`: each `compares()` returns a constant `bool` without reading values, so
+                // one opaque field folds the whole conjunction to `false` without comparing
+                // earlier fields.
                 let fields = if compared.is_empty() {
                     quote! { true }
-                } else {
+                } else if compared.len() == 1 {
                     quote! { #(#compared)&&* }
+                } else {
+                    let all_compare = data.fields.members().map(|member| {
+                        quote! {
+                            (&&#runtime::__equal::Field(&#this.#member, &#this.#member)).compares()
+                        }
+                    });
+                    quote! { #(#all_compare)&&* && #(#compared)&&* }
                 };
                 (fields, uncompared)
             }

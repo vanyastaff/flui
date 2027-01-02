@@ -51,15 +51,18 @@ impl ReportedStatics {
     }
 }
 
+/// The names of the statics a parsed Rust `file` declares, wherever they are nested.
+pub(crate) fn declared_in_file(file: &syn::File) -> Vec<String> {
+    let mut statics = Statics(Vec::new());
+    statics.visit_file(file);
+    statics.0
+}
+
 /// The names of the statics `source` declares, wherever they are nested. `None` of them when it
 /// does not parse.
-pub(crate) fn declared(source: &str) -> Vec<String> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut statics = Statics(Vec::new());
-    statics.visit_file(&file);
-    statics.0
+#[cfg(test)]
+fn declared(source: &str) -> Vec<String> {
+    syn::parse_file(source).map_or_else(|_| Vec::new(), |file| declared_in_file(&file))
 }
 
 struct Statics(Vec<String>);

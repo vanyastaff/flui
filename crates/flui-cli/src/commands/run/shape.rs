@@ -38,10 +38,8 @@ struct ItemShape {
 }
 
 impl FileShape {
-    /// The shape of `source`, or `None` when it does not parse as a Rust
-    /// file.
-    pub(crate) fn of(source: &str) -> Option<Self> {
-        let mut file = syn::parse_file(source).ok()?;
+    /// The shape of a parsed Rust `file`.
+    pub(crate) fn from_file(mut file: syn::File) -> Self {
         BodyStripper.visit_file_mut(&mut file);
         // The file's own attributes (`#![…]`) come first, as an item of their
         // own that is there even when it holds none, so a first `//!` line
@@ -60,7 +58,7 @@ impl FileShape {
             digest: digest(item.to_token_stream()),
         }))
         .collect();
-        Some(Self { items })
+        Self { items }
     }
 
     /// The first item whose shape differs from `before`'s, named as the

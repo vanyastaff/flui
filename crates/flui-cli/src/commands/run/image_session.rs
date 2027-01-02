@@ -396,7 +396,7 @@ impl ImageSession {
     /// The library's sources as they are now, read before a build so that an edit saved while
     /// it runs is placed with the build after it.
     fn sources(&self) -> placement::Shapes {
-        placement::Shapes::read(&self.project.library_root)
+        placement::Shapes::read_incremental(&self.project.library_root, self.placer.staged())
     }
 
     /// The directory of the library's manifest.

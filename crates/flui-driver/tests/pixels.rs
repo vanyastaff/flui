@@ -535,6 +535,50 @@ fn a_baselines_name_is_one_segment_of_a_path() {
 }
 
 #[test]
+fn a_capture_within_max_diff_pixels_reports_its_differing_count_and_masks_hide_regions() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let baseline = image(4, 4, WHITE);
+    assert_eq!(
+        blessing(dir.path())
+            .compare("panel", &capture_of(baseline), &[], &Tolerance::exact())
+            .expect("blessed")
+            .status,
+        BaselineStatus::Blessed { replaced: false }
+    );
+
+    let mut actual = image(4, 4, WHITE);
+    actual.set_pixel(1, 1, BLACK);
+    actual.set_pixel(2, 2, BLACK);
+    let capture = capture_of(actual);
+
+    // Passing within `max_diff_pixels` records the exact non-zero `differing` count.
+    let within = held_in(dir.path())
+        .compare(
+            "panel",
+            &capture,
+            &[],
+            &Tolerance::exact().max_diff_pixels(2),
+        )
+        .expect("within budget");
+    assert_eq!(within.status, BaselineStatus::Matched { differing: 2 });
+
+    // Masking one differing pixel leaves only the unmasked pixel differing.
+    let mask = DeviceRect::new(1, 1, 1, 1);
+    let masked_within = held_in(dir.path())
+        .compare(
+            "panel",
+            &capture,
+            &[mask],
+            &Tolerance::exact().max_diff_pixels(1),
+        )
+        .expect("masked within budget");
+    assert_eq!(
+        masked_within.status,
+        BaselineStatus::Matched { differing: 1 }
+    );
+}
+
+#[test]
 fn a_baseline_past_its_bounds_or_not_a_png_is_refused_before_it_is_decoded() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let baselines = held_in(dir.path());

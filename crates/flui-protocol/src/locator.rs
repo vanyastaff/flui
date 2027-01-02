@@ -190,15 +190,38 @@ impl TextMatch {
             | Self::Contains { text, ignore_case }
             | Self::Prefix { text, ignore_case } => (text.as_str(), *ignore_case),
         };
-        let compare = |needle: &str, text: &str| match self {
-            Self::Exact { .. } => text == needle,
-            Self::Contains { .. } => text.contains(needle),
-            Self::Prefix { .. } => text.starts_with(needle),
-        };
-        if ignore_case {
-            compare(&fold_case(needle), &fold_case(text))
-        } else {
-            compare(needle, text)
+        if !ignore_case {
+            return match self {
+                Self::Exact { .. } => text == needle,
+                Self::Contains { .. } => text.contains(needle),
+                Self::Prefix { .. } => text.starts_with(needle),
+            };
+        }
+        if needle.is_ascii() && text.is_ascii() {
+            return match self {
+                Self::Exact { .. } => text.eq_ignore_ascii_case(needle),
+                Self::Contains { .. } => {
+                    needle.is_empty()
+                        || text
+                            .as_bytes()
+                            .windows(needle.len())
+                            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+                }
+                Self::Prefix { .. } => {
+                    text.len() >= needle.len()
+                        && text.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+                }
+            };
+        }
+        match self {
+            Self::Exact { .. } => folded_chars(text).eq(folded_chars(needle)),
+            Self::Prefix { .. } => {
+                let mut haystack = folded_chars(text);
+                folded_chars(needle).all(|expected| haystack.next() == Some(expected))
+            }
+            Self::Contains { .. } => {
+                needle.is_empty() || fold_case(text).contains(&fold_case(needle))
+            }
         }
     }
 
@@ -934,11 +957,15 @@ pub fn resolve_strict<'m>(
     })
 }
 
-/// `text` folded for a case-insensitive comparison: upper-cased, then lower-cased, per
-/// character, which is Unicode's full case folding for the scripts that have case.
-fn fold_case(text: &str) -> String {
+/// Characters of `text` folded for a case-insensitive comparison: upper-cased, then lower-cased,
+/// per character, which is Unicode's full case folding for the scripts that have case.
+fn folded_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars()
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
-        .collect()
+}
+
+/// `text` folded into an owned `String` for substring search across non-ASCII text.
+fn fold_case(text: &str) -> String {
+    folded_chars(text).collect()
 }

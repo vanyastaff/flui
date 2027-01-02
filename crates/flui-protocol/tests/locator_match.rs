@@ -262,3 +262,79 @@ fn a_misspelled_criterion_in_a_locator_or_request_is_refused_while_replies_stay_
     assert_eq!(parsed.locator.name.as_ref().unwrap().needle(), "Save");
     assert_eq!(parsed.locator.state.focused, Some(true));
 }
+
+/// Case-insensitive `TextMatch` covers ASCII fast paths and full Unicode case folding (`ß` / `SS`,
+/// final Greek `ς` / `σ`, empty needles, and overlong needles) across `Exact`, `Prefix`, and
+/// `Contains`.
+#[test]
+fn case_insensitive_text_match_handles_ascii_and_unicode_folding() {
+    use flui_protocol::locator::TextMatch;
+
+    // ASCII exact, prefix, contains, empty needle, and needle longer than text.
+    assert!(
+        TextMatch::exact("save changes")
+            .ignoring_case()
+            .matches("Save Changes")
+    );
+    assert!(
+        !TextMatch::exact("save changes")
+            .ignoring_case()
+            .matches("Save Change")
+    );
+    assert!(
+        TextMatch::prefix("save")
+            .ignoring_case()
+            .matches("Save Changes")
+    );
+    assert!(
+        !TextMatch::prefix("save changes")
+            .ignoring_case()
+            .matches("Save")
+    );
+    assert!(
+        TextMatch::contains("CHAN")
+            .ignoring_case()
+            .matches("Save Changes")
+    );
+    assert!(
+        !TextMatch::contains("save changes")
+            .ignoring_case()
+            .matches("Save")
+    );
+    assert!(TextMatch::contains("").ignoring_case().matches("Save"));
+    assert!(TextMatch::prefix("").ignoring_case().matches("Save"));
+    assert!(TextMatch::exact("").ignoring_case().matches(""));
+
+    // Unicode full case folding: German sharp s (`ß` <-> `SS`) and final Greek sigma (`ς` <-> `σ`).
+    assert!(
+        TextMatch::exact("STRASSE")
+            .ignoring_case()
+            .matches("Straße")
+    );
+    assert!(
+        TextMatch::exact("straße")
+            .ignoring_case()
+            .matches("STRASSE")
+    );
+    assert!(
+        TextMatch::prefix("straß")
+            .ignoring_case()
+            .matches("STRASSENBAHN")
+    );
+    assert!(TextMatch::prefix("s").ignoring_case().matches("ß"));
+    assert!(
+        TextMatch::contains("ASSE")
+            .ignoring_case()
+            .matches("Hauptstraße 7")
+    );
+    assert!(
+        TextMatch::exact("ὈΔΥΣΣΕΎΣ")
+            .ignoring_case()
+            .matches("ὀδυσσεύς")
+    );
+    assert!(
+        TextMatch::prefix("ὀδυσσεύσ")
+            .ignoring_case()
+            .matches("Ὀδυσσεύς")
+    );
+}
