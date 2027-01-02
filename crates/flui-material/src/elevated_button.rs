@@ -8,12 +8,14 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
 use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
+use crate::color_scheme::ColorScheme;
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -122,9 +124,18 @@ impl StatelessView for ElevatedButton {
 impl ElevatedButton {
     /// The button in its resolved style, enabled where it has a press to run.
     fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
-        let theme = Theme::of(ctx);
+        let (palette, label_large, theme_style) = Theme::of_fields(ctx, |fields| {
+            (
+                palette(fields.get(ThemeData::FIELD_COLOR_SCHEME)),
+                fields.get(ThemeData::FIELD_TEXT_THEME).label_large.clone(),
+                fields
+                    .get(ThemeData::FIELD_ELEVATED_BUTTON_THEME)
+                    .as_ref()
+                    .and_then(|t| t.style.clone()),
+            )
+        });
         let mut core = ButtonStyleButtonCore::new(
-            DefaultStyle::new(Rc::clone(&theme), default_style),
+            DefaultStyle::new(palette, label_large, default_style),
             self.child.clone(),
         )
         .style(self.style.clone());
@@ -133,11 +144,7 @@ impl ElevatedButton {
         // `ThemeData`'s `elevated_button_theme` slot instead (see
         // `crate::button_style_button`'s module docs for this reduction,
         // shared by every button in this crate).
-        if let Some(theme_style) = theme
-            .elevated_button_theme
-            .as_ref()
-            .and_then(|t| t.style.clone())
-        {
+        if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
         core.press(press)
@@ -146,32 +153,40 @@ impl ElevatedButton {
     }
 }
 
+pub(crate) const fn palette(colors: &ColorScheme) -> [Color; 4] {
+    [
+        colors.on_surface,
+        colors.surface_container_low,
+        colors.primary,
+        colors.shadow,
+    ]
+}
+
 /// Verbatim, field-by-field port of `_ElevatedButtonDefaultsM3`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/elevated_button.dart:514`), narrowed to the slots —
 /// see [`ElevatedButton`]'s docs.
-pub(crate) fn default_style(theme: &ThemeData) -> ButtonStyle {
-    let colors = theme.color_scheme;
-
+pub(crate) fn default_style(
+    [on_surface, surface_container_low, primary, shadow]: [Color; 4],
+    label_large: Option<TextStyle>,
+) -> ButtonStyle {
     ButtonStyle {
-        text_style: Some(WidgetStateProperty::all(
-            theme.text_theme.label_large.clone(),
-        )),
+        text_style: Some(WidgetStateProperty::all(label_large)),
         background_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.12)
+                on_surface.with_opacity(0.12)
             } else {
-                colors.surface_container_low
+                surface_container_low
             })
         })),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.38)
+                on_surface.with_opacity(0.38)
             } else {
-                colors.primary
+                primary
             })
         })),
         overlay_color: Some(WidgetStateProperty::resolve_with(move |states| {
-            pressed_hovered_overlay(states, colors.primary)
+            pressed_hovered_overlay(states, primary)
         })),
         elevation: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
@@ -186,7 +201,7 @@ pub(crate) fn default_style(theme: &ThemeData) -> ButtonStyle {
                 1.0
             })
         })),
-        shadow_color: Some(WidgetStateProperty::all(Some(colors.shadow))),
+        shadow_color: Some(WidgetStateProperty::all(Some(shadow))),
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,

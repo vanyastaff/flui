@@ -139,7 +139,6 @@ use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::state_source::{FollowStates, StateSource, StateStyle, follow_listener, state_source};
-use crate::theme_data::ThemeData;
 use flui_sdk::widgets::__private::node::Description;
 
 /// Resolves one [`ButtonStyle`] property through the widget → theme →
@@ -174,31 +173,41 @@ macro_rules! resolve_field {
     };
 }
 
-/// A concrete button's default style, as the table that computes it from a
-/// theme (its port of the button's `_*DefaultsM3` class) and the theme it reads. The core's
-/// state computes the style once and again only when the theme or the table
-/// changes, so a rebuild under the same theme allocates no style.
+/// A concrete button's default style, as the table that computes it from the
+/// theme inputs it reads (its port of the button's `_*DefaultsM3` class). The core's
+/// state computes the style once and again only when those inputs or the table
+/// change, so a rebuild under the same inputs allocates no style.
 #[derive(Clone)]
 pub(crate) struct DefaultStyle {
-    theme: Rc<ThemeData>,
-    table: fn(&ThemeData) -> ButtonStyle,
+    palette: [Color; 4],
+    label_large: Option<TextStyle>,
+    table: fn([Color; 4], Option<TextStyle>) -> ButtonStyle,
 }
 
 impl DefaultStyle {
-    /// `table` computed against `theme`.
-    pub(crate) fn new(theme: Rc<ThemeData>, table: fn(&ThemeData) -> ButtonStyle) -> Self {
-        Self { theme, table }
+    /// `table` computed against `palette` and `label_large`.
+    pub(crate) fn new(
+        palette: [Color; 4],
+        label_large: Option<TextStyle>,
+        table: fn([Color; 4], Option<TextStyle>) -> ButtonStyle,
+    ) -> Self {
+        Self {
+            palette,
+            label_large,
+            table,
+        }
     }
 
-    /// Whether `other` computes the same style: the same theme, compared by
-    /// its `Rc`, and the same table. A table compared unequal only costs a
-    /// recomputation.
+    /// Whether `other` computes the same style: the same table, role palette,
+    /// and `label_large` role.
     fn same_source(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.theme, &other.theme) && std::ptr::fn_addr_eq(self.table, other.table)
+        std::ptr::fn_addr_eq(self.table, other.table)
+            && self.palette == other.palette
+            && self.label_large == other.label_large
     }
 
     fn compute(&self) -> ButtonStyle {
-        (self.table)(&self.theme)
+        (self.table)(self.palette, self.label_large.clone())
     }
 }
 
@@ -1572,11 +1581,16 @@ mod tests {
             CountingAllocator::is_installed(),
             "the lib's test binary counts its allocations"
         );
-        let theme = Rc::new(ThemeData::light());
+        let theme = crate::theme_data::ThemeData::light();
         let source = button_style_source(StyleTiers {
             widget: None,
             theme: None,
-            default: DefaultStyle::new(theme, crate::elevated_button::default_style).compute(),
+            default: DefaultStyle::new(
+                crate::elevated_button::palette(&theme.color_scheme),
+                theme.text_theme.label_large,
+                crate::elevated_button::default_style,
+            )
+            .compute(),
         });
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         build_now(&source, &controller);

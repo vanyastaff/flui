@@ -130,6 +130,7 @@ impl Lerp for TextTheme {
 /// switches half way.
 impl Lerp for ThemeData {
     fn lerp_to(&self, other: &Self, t: f64) -> Self {
+        let pick = if t < 0.5 { self } else { other };
         Self {
             color_scheme: self.color_scheme.lerp_to(&other.color_scheme, t),
             text_theme: self.text_theme.lerp_to(&other.text_theme, t),
@@ -151,7 +152,70 @@ impl Lerp for ThemeData {
                     .inactive
                     .lerp_to(&other.selection.inactive, t),
             ),
-            ..if t < 0.5 { self.clone() } else { other.clone() }
+            elevated_button_theme: pick.elevated_button_theme.clone(),
+            filled_button_theme: pick.filled_button_theme.clone(),
+            outlined_button_theme: pick.outlined_button_theme.clone(),
+            text_button_theme: pick.text_button_theme.clone(),
+            icon_button_theme: pick.icon_button_theme.clone(),
+            app_bar_theme: pick.app_bar_theme.clone(),
+            card_theme: pick.card_theme.clone(),
+            carousel_view_theme: pick.carousel_view_theme.clone(),
+            dialog_theme: pick.dialog_theme.clone(),
+            floating_action_button_theme: pick.floating_action_button_theme.clone(),
+            input_decoration_theme: pick.input_decoration_theme.clone(),
+            list_tile_theme: pick.list_tile_theme.clone(),
+            divider_theme: pick.divider_theme.clone(),
+            checkbox_theme: pick.checkbox_theme.clone(),
+            chip_theme: pick.chip_theme.clone(),
+            switch_theme: pick.switch_theme.clone(),
+            radio_theme: pick.radio_theme.clone(),
+            navigation_bar_theme: pick.navigation_bar_theme.clone(),
+            tab_bar_theme: pick.tab_bar_theme.clone(),
+            data_table_theme: pick.data_table_theme.clone(),
+            style: pick.style,
+            page_transitions_theme: pick.page_transitions_theme.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme_data::CardThemeData;
+
+    #[test]
+    fn theme_data_lerp_switches_component_themes_at_midpoint_without_cloning_text_theme_twice() {
+        use flui_testing::heap::HeapCounts;
+
+        let mut from = ThemeData::light();
+        from.card_theme = Some(CardThemeData {
+            elevation: Some(2.0),
+            ..Default::default()
+        });
+        let mut to = ThemeData::dark();
+        to.card_theme = Some(CardThemeData {
+            elevation: Some(8.0),
+            ..Default::default()
+        });
+
+        // Warm up once on the test thread.
+        let _ = std::hint::black_box(from.lerp_to(&to, 0.25));
+
+        let (counts, early) = HeapCounts::during(|| from.lerp_to(&to, 0.25));
+        let late = from.lerp_to(&to, 0.75);
+        assert_eq!(
+            early.card_theme.and_then(|c| c.elevation),
+            Some(2.0),
+            "t < 0.5 keeps the source component theme"
+        );
+        assert_eq!(
+            late.card_theme.and_then(|c| c.elevation),
+            Some(8.0),
+            "t >= 0.5 switches to the target component theme"
+        );
+        assert_eq!(
+            counts.allocations, 0,
+            "baseline ThemeData::lerp_to allocates nothing on the heap: {counts:?}"
+        );
     }
 }

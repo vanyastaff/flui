@@ -150,16 +150,15 @@ impl Divider {
 
 impl StatelessView for Divider {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let theme = Theme::of(ctx);
-        let resolved = resolve_style(
-            &theme,
-            self.height,
-            self.thickness,
-            self.indent,
-            self.end_indent,
-            self.color,
-            self.radius,
-        );
+        let resolved = Theme::of_fields(ctx, |fields| {
+            resolve_style(
+                fields.get(ThemeData::FIELD_COLOR_SCHEME),
+                fields.get(ThemeData::FIELD_DIVIDER_THEME).as_ref(),
+                [self.height, self.thickness, self.indent, self.end_indent],
+                self.color,
+                self.radius,
+            )
+        });
 
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
 
@@ -275,16 +274,15 @@ impl VerticalDivider {
 
 impl StatelessView for VerticalDivider {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let theme = Theme::of(ctx);
-        let resolved = resolve_style(
-            &theme,
-            self.width,
-            self.thickness,
-            self.indent,
-            self.end_indent,
-            self.color,
-            self.radius,
-        );
+        let resolved = Theme::of_fields(ctx, |fields| {
+            resolve_style(
+                fields.get(ThemeData::FIELD_COLOR_SCHEME),
+                fields.get(ThemeData::FIELD_DIVIDER_THEME).as_ref(),
+                [self.width, self.thickness, self.indent, self.end_indent],
+                self.color,
+                self.radius,
+            )
+        });
 
         SizedBox::width(resolved.space).child(
             Center::new().child(
@@ -327,15 +325,12 @@ struct ResolvedDividerStyle {
 /// equivalents).
 // a per-field cascade; a patch struct would only relocate this
 fn resolve_style(
-    theme: &ThemeData,
-    space: Option<f64>,
-    thickness: Option<f64>,
-    indent: Option<f64>,
-    end_indent: Option<f64>,
+    colors: &crate::color_scheme::ColorScheme,
+    divider_theme: Option<&crate::theme_data::DividerThemeData>,
+    [space, thickness, indent, end_indent]: [Option<f64>; 4],
     color: Option<Color>,
     radius: Option<BorderRadius>,
 ) -> ResolvedDividerStyle {
-    let divider_theme = theme.divider_theme.as_ref();
     let sanitize = |raw: Option<f64>, fallback: f64| match raw {
         Some(v) if v.is_finite() && v >= 0.0 => v,
         _ => fallback,
@@ -360,7 +355,7 @@ fn resolve_style(
         ),
         color: color
             .or_else(|| divider_theme.and_then(|t| t.color))
-            .unwrap_or(theme.color_scheme.outline_variant),
+            .unwrap_or(colors.outline_variant),
         radius: radius.or_else(|| divider_theme.and_then(|t| t.radius)),
     }
 }
@@ -401,11 +396,14 @@ mod sanitize_tests {
     fn resolve_style_sanitizes_negative_and_non_finite_values() {
         let theme = ThemeData::light();
         let resolved = resolve_style(
-            &theme,
-            Some(f64::NAN),
-            Some(-2.0),
-            Some(f64::INFINITY),
-            Some(f64::NEG_INFINITY),
+            &theme.color_scheme,
+            theme.divider_theme.as_ref(),
+            [
+                Some(f64::NAN),
+                Some(-2.0),
+                Some(f64::INFINITY),
+                Some(f64::NEG_INFINITY),
+            ],
             None,
             None,
         );

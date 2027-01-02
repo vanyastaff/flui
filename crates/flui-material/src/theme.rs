@@ -118,6 +118,18 @@ impl Theme {
         ctx.depend_on_fields::<Self, _>(f)
     }
 
+    /// [`Self::depend_on_fields`], panicking with [`Self::of`]'s message when no [`Theme`]
+    /// ancestor wraps the subtree.
+    pub(crate) fn of_fields<R>(
+        ctx: &dyn BuildContext,
+        f: impl FnOnce(&Fields<'_, ThemeData>) -> R,
+    ) -> R {
+        Self::depend_on_fields(ctx, f).expect(
+            "Theme::of called with no Theme ancestor in the tree — wrap the subtree in a \
+             Theme, or use Theme::maybe_of with a caller-chosen default",
+        )
+    }
+
     /// The color scheme, depending on `color_scheme` only.
     #[must_use]
     pub fn color_scheme_of(ctx: &dyn BuildContext) -> Option<crate::color_scheme::ColorScheme> {

@@ -14,13 +14,12 @@ use flui_sdk::widgets::{
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Size},
-    painting::styling::Color,
+    painting::{styling::Color, typography::TextStyle},
 };
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
 use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
-use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -255,13 +254,23 @@ impl StatelessView for IconButton {
 impl IconButton {
     /// The button in its resolved style, enabled where it has a press to run.
     fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
-        let theme = Theme::of(ctx);
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
-        let theme_style = theme
-            .icon_button_theme
-            .as_ref()
-            .and_then(|t| t.style.clone());
+        let (palette, theme_style) = Theme::of_fields(ctx, |fields| {
+            let colors = fields.get(ThemeData::FIELD_COLOR_SCHEME);
+            (
+                [
+                    colors.on_surface,
+                    colors.primary,
+                    colors.on_surface_variant,
+                    Color::TRANSPARENT,
+                ],
+                fields
+                    .get(ThemeData::FIELD_ICON_BUTTON_THEME)
+                    .as_ref()
+                    .and_then(|t| t.style.clone()),
+            )
+        });
 
         // The core gives the icon the button's foreground, read at paint; these
         // fields are the icon's own.
@@ -278,7 +287,7 @@ impl IconButton {
             None => self.icon.clone(),
         };
         let mut core =
-            ButtonStyleButtonCore::new(DefaultStyle::new(Rc::clone(&theme), default_style), icon)
+            ButtonStyleButtonCore::new(DefaultStyle::new(palette, None, default_style), icon)
                 .style(self.style.clone())
                 .selected(self.selected)
                 .icons(icons);
@@ -298,32 +307,43 @@ impl IconButton {
 
 /// The default table's `foreground_color` for `states`, which both
 /// the table and its tests read.
-fn default_foreground(colors: &ColorScheme, states: &WidgetStates) -> Color {
+fn default_foreground(
+    on_surface: Color,
+    primary: Color,
+    on_surface_variant: Color,
+    states: &WidgetStates,
+) -> Color {
     if states.contains_state(WidgetState::Disabled) {
-        colors.on_surface.with_opacity(0.38)
+        on_surface.with_opacity(0.38)
     } else if states.contains_state(WidgetState::Selected) {
-        colors.primary
+        primary
     } else {
-        colors.on_surface_variant
+        on_surface_variant
     }
 }
 
 /// Field-by-field port of `_IconButtonDefaultsM3`, standard variant
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/icon_button.dart:1055`), narrowed to the slots — see
 /// [`IconButton`]'s docs.
-fn default_style(theme: &ThemeData) -> ButtonStyle {
-    let colors = theme.color_scheme;
-
+fn default_style(
+    [on_surface, primary, on_surface_variant, _]: [Color; 4],
+    _label_large: Option<TextStyle>,
+) -> ButtonStyle {
     ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
-            Some(default_foreground(&colors, states))
+            Some(default_foreground(
+                on_surface,
+                primary,
+                on_surface_variant,
+                states,
+            ))
         })),
         overlay_color: Some(WidgetStateProperty::resolve_with(move |states| {
             let base = if states.contains_state(WidgetState::Selected) {
-                colors.primary
+                primary
             } else {
-                colors.on_surface_variant
+                on_surface_variant
             };
             pressed_hovered_overlay(states, base)
         })),

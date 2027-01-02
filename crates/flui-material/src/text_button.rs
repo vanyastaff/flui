@@ -10,7 +10,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 use flui_sdk::{
     geometry::{EdgeInsets, Size},
-    painting::styling::Color,
+    painting::{styling::Color, typography::TextStyle},
 };
 
 use crate::ThemeData;
@@ -127,19 +127,30 @@ impl StatelessView for TextButton {
 impl TextButton {
     /// The button in its resolved style, enabled where it has a press to run.
     fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
-        let theme = Theme::of(ctx);
+        let (palette, label_large, theme_style) = Theme::of_fields(ctx, |fields| {
+            let colors = fields.get(ThemeData::FIELD_COLOR_SCHEME);
+            (
+                [
+                    colors.on_surface,
+                    colors.primary,
+                    Color::TRANSPARENT,
+                    Color::TRANSPARENT,
+                ],
+                fields.get(ThemeData::FIELD_TEXT_THEME).label_large.clone(),
+                fields
+                    .get(ThemeData::FIELD_TEXT_BUTTON_THEME)
+                    .as_ref()
+                    .and_then(|t| t.style.clone()),
+            )
+        });
         let mut core = ButtonStyleButtonCore::new(
-            DefaultStyle::new(Rc::clone(&theme), default_style),
+            DefaultStyle::new(palette, label_large, default_style),
             self.child.clone(),
         )
         .style(self.style.clone());
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
-        if let Some(theme_style) = theme
-            .text_button_theme
-            .as_ref()
-            .and_then(|t| t.style.clone())
-        {
+        if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
         core.press(press)
@@ -151,23 +162,22 @@ impl TextButton {
 /// Verbatim, field-by-field port of `_TextButtonDefaultsM3`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/text_button.dart:494`), narrowed to the slots — see
 /// [`TextButton`]'s docs.
-fn default_style(theme: &ThemeData) -> ButtonStyle {
-    let colors = theme.color_scheme;
-
+fn default_style(
+    [on_surface, primary, _, _]: [Color; 4],
+    label_large: Option<TextStyle>,
+) -> ButtonStyle {
     ButtonStyle {
-        text_style: Some(WidgetStateProperty::all(
-            theme.text_theme.label_large.clone(),
-        )),
+        text_style: Some(WidgetStateProperty::all(label_large)),
         background_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.38)
+                on_surface.with_opacity(0.38)
             } else {
-                colors.primary
+                primary
             })
         })),
         overlay_color: Some(WidgetStateProperty::resolve_with(move |states| {
-            pressed_hovered_overlay(states, colors.primary)
+            pressed_hovered_overlay(states, primary)
         })),
         elevation: Some(WidgetStateProperty::all(Some(0.0))),
         shadow_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),

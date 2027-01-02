@@ -253,6 +253,13 @@ impl Semantics {
         self
     }
 
+    /// Set the accessible value from an already-shared text buffer without copying.
+    #[must_use]
+    pub fn shared_value(mut self, value: flui_painting::typography::SharedText) -> Self {
+        self.declared().set_shared_value(value);
+        self
+    }
+
     /// Set the words a tooltip shows for this node. They name the node where it has no label.
     #[must_use]
     pub fn tooltip(mut self, tooltip: impl AsRef<str>) -> Self {

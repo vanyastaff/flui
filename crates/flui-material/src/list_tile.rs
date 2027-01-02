@@ -22,6 +22,8 @@
 //! `crate::icon_button`'s own `default_style` already applies for the
 //! identical reason (see that module's `default_style`).
 
+use std::rc::Rc;
+
 use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
@@ -31,19 +33,21 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, ConstrainedBox, DefaultTextStyle, Directionality, Expanded, IconTheme, Padding, Row,
-    SafeArea, SizedBox,
+    BoundPress, Column, ConstrainedBox, DefaultTextStyle, Directionality, Expanded, IconTheme,
+    Padding, Row, SafeArea, SizedBox,
 };
 
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::widgets::__private::node::Description;
 
+use crate::color_scheme::ColorScheme;
 use crate::horizontal_side::horizontal_insets;
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
+use crate::text_theme::TextTheme;
 use crate::theme::Theme;
-use crate::theme_data::ThemeData;
+use crate::theme_data::{ListTileThemeData, ThemeData};
 
 /// The M3 content padding start inset.
 const CONTENT_PADDING_START: f64 = 16.0;
@@ -73,6 +77,26 @@ fn default_tile_height(is_three_line: bool, has_subtitle: bool, is_dense: bool) 
         (false, false, true) => 48.0,
         (false, false, false) => 56.0,
     }
+}
+
+#[derive(Clone, Default)]
+struct ListTileOverrides {
+    is_three_line: Option<bool>,
+    dense: Option<bool>,
+    shape: Option<MaterialShape>,
+    selected_color: Option<Color>,
+    icon_color: Option<Color>,
+    text_color: Option<Color>,
+    title_text_style: Option<TextStyle>,
+    subtitle_text_style: Option<TextStyle>,
+    leading_and_trailing_text_style: Option<TextStyle>,
+    content_padding: Option<EdgeInsets>,
+    tile_color: Option<Color>,
+    selected_tile_color: Option<Color>,
+    horizontal_title_gap: Option<f64>,
+    min_vertical_padding: Option<f64>,
+    min_leading_width: Option<f64>,
+    min_tile_height: Option<f64>,
 }
 
 /// A single-row Material Design list entry: leading/title/subtitle/trailing
@@ -206,29 +230,19 @@ pub struct ListTile {
     title: Option<BoxedView>,
     subtitle: Option<BoxedView>,
     trailing: Option<BoxedView>,
-    is_three_line: Option<bool>,
-    dense: Option<bool>,
-    shape: Option<MaterialShape>,
-    selected_color: Option<Color>,
-    icon_color: Option<Color>,
-    text_color: Option<Color>,
-    title_text_style: Option<TextStyle>,
-    subtitle_text_style: Option<TextStyle>,
-    leading_and_trailing_text_style: Option<TextStyle>,
-    content_padding: Option<EdgeInsets>,
-    enabled: bool,
     on_tap: Option<EventCallback>,
+    /// Optional style and metric overrides, shared across clones and absent (`None`) on ordinary
+    /// tiles so thousands of rows in a list view pay one word instead of 16 inline `Option`s.
+    overrides: Option<Rc<ListTileOverrides>>,
+    enabled: bool,
     selected: bool,
     selectable: bool,
-    tile_color: Option<Color>,
-    selected_tile_color: Option<Color>,
-    horizontal_title_gap: Option<f64>,
-    min_vertical_padding: Option<f64>,
-    min_leading_width: Option<f64>,
-    min_tile_height: Option<f64>,
     #[view(site)]
     site: CreationSite,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ListTile>() <= 144);
 
 impl Default for ListTile {
     #[track_caller]
@@ -238,26 +252,11 @@ impl Default for ListTile {
             title: None,
             subtitle: None,
             trailing: None,
-            is_three_line: None,
-            dense: None,
-            shape: None,
-            selected_color: None,
-            icon_color: None,
-            text_color: None,
-            title_text_style: None,
-            subtitle_text_style: None,
-            leading_and_trailing_text_style: None,
-            content_padding: None,
-            enabled: true,
             on_tap: None,
+            overrides: None,
+            enabled: true,
             selected: false,
             selectable: false,
-            tile_color: None,
-            selected_tile_color: None,
-            horizontal_title_gap: None,
-            min_vertical_padding: None,
-            min_leading_width: None,
-            min_tile_height: None,
             site: CreationSite::here(),
         }
     }
@@ -270,7 +269,10 @@ impl std::fmt::Debug for ListTile {
             .field("has_title", &self.title.is_some())
             .field("has_subtitle", &self.subtitle.is_some())
             .field("has_trailing", &self.trailing.is_some())
-            .field("is_three_line", &self.is_three_line)
+            .field(
+                "is_three_line",
+                &self.overrides.as_ref().and_then(|o| o.is_three_line),
+            )
             .field("enabled", &self.enabled)
             .field("selected", &self.selected)
             .field("selectable", &self.selectable)
@@ -280,6 +282,10 @@ impl std::fmt::Debug for ListTile {
 }
 
 impl ListTile {
+    #[inline]
+    fn overrides_mut(&mut self) -> &mut ListTileOverrides {
+        Rc::make_mut(self.overrides.get_or_insert_with(Default::default))
+    }
     /// An empty `ListTile` — `enabled: true`, every other property falling
     /// through to its M3 default or theme override.
     #[must_use]
@@ -327,7 +333,7 @@ impl ListTile {
     /// field to always win.
     #[must_use]
     pub fn is_three_line(mut self, is_three_line: bool) -> Self {
-        self.is_three_line = Some(is_three_line);
+        self.overrides_mut().is_three_line = Some(is_three_line);
         self
     }
 
@@ -335,14 +341,14 @@ impl ListTile {
     /// `default_tile_height`.
     #[must_use]
     pub fn dense(mut self, dense: bool) -> Self {
-        self.dense = Some(dense);
+        self.overrides_mut().dense = Some(dense);
         self
     }
 
     /// Overrides the tile's shape (its `InkWell` clip and background fill).
     #[must_use]
     pub fn shape(mut self, shape: MaterialShape) -> Self {
-        self.shape = Some(shape);
+        self.overrides_mut().shape = Some(shape);
         self
     }
 
@@ -350,7 +356,7 @@ impl ListTile {
     /// `true`. Defaults to `ColorScheme.primary`.
     #[must_use]
     pub fn selected_color(mut self, color: Color) -> Self {
-        self.selected_color = Some(color);
+        self.overrides_mut().selected_color = Some(color);
         self
     }
 
@@ -358,7 +364,7 @@ impl ListTile {
     /// `ColorScheme.onSurfaceVariant`.
     #[must_use]
     pub fn icon_color(mut self, color: Color) -> Self {
-        self.icon_color = Some(color);
+        self.overrides_mut().icon_color = Some(color);
         self
     }
 
@@ -367,28 +373,28 @@ impl ListTile {
     /// color untouched.
     #[must_use]
     pub fn text_color(mut self, color: Color) -> Self {
-        self.text_color = Some(color);
+        self.overrides_mut().text_color = Some(color);
         self
     }
 
     /// Overrides the title's text style verbatim.
     #[must_use]
     pub fn title_text_style(mut self, style: TextStyle) -> Self {
-        self.title_text_style = Some(style);
+        self.overrides_mut().title_text_style = Some(style);
         self
     }
 
     /// Overrides the subtitle's text style verbatim.
     #[must_use]
     pub fn subtitle_text_style(mut self, style: TextStyle) -> Self {
-        self.subtitle_text_style = Some(style);
+        self.overrides_mut().subtitle_text_style = Some(style);
         self
     }
 
     /// Overrides the leading/trailing slots' text style verbatim.
     #[must_use]
     pub fn leading_and_trailing_text_style(mut self, style: TextStyle) -> Self {
-        self.leading_and_trailing_text_style = Some(style);
+        self.overrides_mut().leading_and_trailing_text_style = Some(style);
         self
     }
 
@@ -396,7 +402,7 @@ impl ListTile {
     /// `left: 16.0, right: 24.0`.
     #[must_use]
     pub fn content_padding(mut self, padding: EdgeInsets) -> Self {
-        self.content_padding = Some(padding);
+        self.overrides_mut().content_padding = Some(padding);
         self
     }
 
@@ -447,7 +453,7 @@ impl ListTile {
     /// `false`. Defaults to `Colors.transparent`.
     #[must_use]
     pub fn tile_color(mut self, color: Color) -> Self {
-        self.tile_color = Some(color);
+        self.overrides_mut().tile_color = Some(color);
         self
     }
 
@@ -455,7 +461,7 @@ impl ListTile {
     /// `true`. Defaults to `Colors.transparent`.
     #[must_use]
     pub fn selected_tile_color(mut self, color: Color) -> Self {
-        self.selected_tile_color = Some(color);
+        self.overrides_mut().selected_tile_color = Some(color);
         self
     }
 
@@ -463,7 +469,7 @@ impl ListTile {
     /// column. Defaults to `16.0`.
     #[must_use]
     pub fn horizontal_title_gap(mut self, gap: f64) -> Self {
-        self.horizontal_title_gap = Some(gap);
+        self.overrides_mut().horizontal_title_gap = Some(gap);
         self
     }
 
@@ -471,7 +477,7 @@ impl ListTile {
     /// Defaults to `8.0`.
     #[must_use]
     pub fn min_vertical_padding(mut self, padding: f64) -> Self {
-        self.min_vertical_padding = Some(padding);
+        self.overrides_mut().min_vertical_padding = Some(padding);
         self
     }
 
@@ -479,7 +485,7 @@ impl ListTile {
     /// Defaults to `24.0`.
     #[must_use]
     pub fn min_leading_width(mut self, width: f64) -> Self {
-        self.min_leading_width = Some(width);
+        self.overrides_mut().min_leading_width = Some(width);
         self
     }
 
@@ -487,7 +493,7 @@ impl ListTile {
     /// through to the one/two/three-line table — see `default_tile_height`.
     #[must_use]
     pub fn min_tile_height(mut self, height: f64) -> Self {
-        self.min_tile_height = Some(height);
+        self.overrides_mut().min_tile_height = Some(height);
         self
     }
 }
@@ -532,24 +538,25 @@ fn resolve_content_color(
 /// cascade — see the module docs' token table and "State-color cascade"
 /// section.
 fn resolve_style(
-    theme: &ThemeData,
+    colors: &ColorScheme,
+    text_theme: &TextTheme,
+    tile_theme: Option<&ListTileThemeData>,
     view: &ListTile,
     direction: TextDirection,
 ) -> ResolvedListTileStyle {
-    let tile_theme = theme.list_tile_theme.as_ref();
-    let colors = theme.color_scheme;
+    let ov = view.overrides.as_deref();
     let disabled_content = colors.on_surface.with_opacity(DISABLED_CONTENT_OPACITY);
 
-    let is_dense = view
-        .dense
+    let is_dense = ov
+        .and_then(|o| o.dense)
         .or_else(|| tile_theme.and_then(|t| t.dense))
         .unwrap_or(false);
 
     // The selected-color cascade is shared by icon and text resolution —
     // Both the icon and text color resolution pass the SAME
     // `selectedColor` chain.
-    let selected_color = view
-        .selected_color
+    let selected_color = ov
+        .and_then(|o| o.selected_color)
         .or_else(|| tile_theme.and_then(|t| t.selected_color))
         .unwrap_or(colors.primary);
 
@@ -557,7 +564,7 @@ fn resolve_style(
         view.enabled,
         view.selected,
         Some(selected_color),
-        view.icon_color
+        ov.and_then(|o| o.icon_color)
             .or_else(|| tile_theme.and_then(|t| t.icon_color)),
         disabled_content,
     )
@@ -571,18 +578,16 @@ fn resolve_style(
         view.enabled,
         view.selected,
         Some(selected_color),
-        view.text_color
+        ov.and_then(|o| o.text_color)
             .or_else(|| tile_theme.and_then(|t| t.text_color)),
         disabled_content,
     );
 
-    let title_style = view
-        .title_text_style
-        .clone()
+    let title_style = ov
+        .and_then(|o| o.title_text_style.clone())
         .or_else(|| tile_theme.and_then(|t| t.title_text_style.clone()))
         .unwrap_or_else(|| {
-            theme
-                .text_theme
+            text_theme
                 .body_large
                 .clone()
                 .unwrap_or_default()
@@ -601,13 +606,11 @@ fn resolve_style(
         title_style
     };
 
-    let subtitle_style = view
-        .subtitle_text_style
-        .clone()
+    let subtitle_style = ov
+        .and_then(|o| o.subtitle_text_style.clone())
         .or_else(|| tile_theme.and_then(|t| t.subtitle_text_style.clone()))
         .unwrap_or_else(|| {
-            theme
-                .text_theme
+            text_theme
                 .body_medium
                 .clone()
                 .unwrap_or_default()
@@ -625,13 +628,11 @@ fn resolve_style(
         subtitle_style
     };
 
-    let leading_and_trailing_style = view
-        .leading_and_trailing_text_style
-        .clone()
+    let leading_and_trailing_style = ov
+        .and_then(|o| o.leading_and_trailing_text_style.clone())
         .or_else(|| tile_theme.and_then(|t| t.leading_and_trailing_text_style.clone()))
         .unwrap_or_else(|| {
-            theme
-                .text_theme
+            text_theme
                 .label_small
                 .clone()
                 .unwrap_or_default()
@@ -645,12 +646,12 @@ fn resolve_style(
     // `backgroundColor`/`selectedBackgroundColor` both fall through to the
     // SAME `defaults.tileColor` (`Colors.transparent`) — there is no
     // separate "default selected tile color" constant.
-    let background_color = view
-        .tile_color
+    let background_color = ov
+        .and_then(|o| o.tile_color)
         .or_else(|| tile_theme.and_then(|t| t.tile_color))
         .unwrap_or(Color::TRANSPARENT);
-    let selected_background_color = view
-        .selected_tile_color
+    let selected_background_color = ov
+        .and_then(|o| o.selected_tile_color)
         .or_else(|| tile_theme.and_then(|t| t.selected_tile_color))
         .unwrap_or(Color::TRANSPARENT);
     let tile_color = if view.selected {
@@ -659,28 +660,28 @@ fn resolve_style(
         background_color
     };
 
-    let shape = view
-        .shape
+    let shape = ov
+        .and_then(|o| o.shape)
         .or_else(|| tile_theme.and_then(|t| t.shape))
         .unwrap_or_default();
 
-    let content_padding = view
-        .content_padding
+    let content_padding = ov
+        .and_then(|o| o.content_padding)
         .or_else(|| tile_theme.and_then(|t| t.content_padding))
         .unwrap_or_else(|| {
             horizontal_insets(CONTENT_PADDING_START, CONTENT_PADDING_END, direction)
         });
 
-    let horizontal_title_gap = view
-        .horizontal_title_gap
+    let horizontal_title_gap = ov
+        .and_then(|o| o.horizontal_title_gap)
         .or_else(|| tile_theme.and_then(|t| t.horizontal_title_gap))
         .unwrap_or(HORIZONTAL_TITLE_GAP);
-    let min_vertical_padding = view
-        .min_vertical_padding
+    let min_vertical_padding = ov
+        .and_then(|o| o.min_vertical_padding)
         .or_else(|| tile_theme.and_then(|t| t.min_vertical_padding))
         .unwrap_or(MIN_VERTICAL_PADDING);
-    let min_leading_width = view
-        .min_leading_width
+    let min_leading_width = ov
+        .and_then(|o| o.min_leading_width)
         .or_else(|| tile_theme.and_then(|t| t.min_leading_width))
         .unwrap_or(MIN_LEADING_WIDTH);
 
@@ -689,12 +690,12 @@ fn resolve_style(
     // `ListTile::is_three_line` is `Option<bool>` too: an explicit
     // widget-level `false` short-circuits the cascade and wins over a
     // theme-level `true`.
-    let is_three_line = view
-        .is_three_line
+    let is_three_line = ov
+        .and_then(|o| o.is_three_line)
         .or_else(|| tile_theme.and_then(|t| t.is_three_line))
         .unwrap_or(false);
-    let tile_height = view
-        .min_tile_height
+    let tile_height = ov
+        .and_then(|o| o.min_tile_height)
         .or_else(|| tile_theme.and_then(|t| t.min_tile_height))
         .unwrap_or_else(|| default_tile_height(is_three_line, view.subtitle.is_some(), is_dense));
 
@@ -761,13 +762,21 @@ fn build_content_row(view: &ListTile, resolved: &ResolvedListTileStyle) -> impl 
 impl StatelessView for ListTile {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         debug_assert!(
-            self.is_three_line != Some(true) || self.subtitle.is_some(),
+            self.overrides.as_ref().and_then(|o| o.is_three_line) != Some(true)
+                || self.subtitle.is_some(),
             "ListTile::is_three_line(true) requires ListTile::subtitle to be set"
         );
 
-        let theme = Theme::of(ctx);
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
-        let resolved = resolve_style(&theme, self, direction);
+        let resolved = Theme::of_fields(ctx, |fields| {
+            resolve_style(
+                fields.get(ThemeData::FIELD_COLOR_SCHEME),
+                fields.get(ThemeData::FIELD_TEXT_THEME),
+                fields.get(ThemeData::FIELD_LIST_TILE_THEME).as_ref(),
+                self,
+                direction,
+            )
+        });
 
         // An `IconTheme.merge` over the ambient theme,
         // not a replacement: only `color` is overridden, every other field
@@ -827,7 +836,7 @@ impl StatelessView for ListTile {
             ink_well = ink_well.description(description);
         }
         if let Some(on_tap) = self.on_tap.clone() {
-            ink_well = ink_well.on_tap(move |ctx| on_tap(ctx));
+            ink_well = ink_well.press(Some(BoundPress::from(on_tap)));
         }
 
         let tile_constraints =
