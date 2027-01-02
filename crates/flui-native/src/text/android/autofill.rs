@@ -255,11 +255,11 @@ impl AutofillSession {
 /// `shown` in whole pixels at `scale`, around all of it; `None` for one with
 /// no pixel, or outside what Android counts.
 fn pixels(shown: Bounds<f64>, scale: f64) -> Option<[i32; 4]> {
-    let whole = |value: f64| {
-        let in_range = value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX);
-        #[expect(clippy::cast_possible_truncation, reason = "checked to be in range")]
-        in_range.then_some(value as i32)
-    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the cast keeps to the ends of i64, which i32 then refuses; no number is 0"
+    )]
+    let whole = |value: f64| i32::try_from(value as i64).ok();
     let (origin, size) = (shown.origin, shown.size);
     let place = [
         whole((origin.x * scale).floor())?,

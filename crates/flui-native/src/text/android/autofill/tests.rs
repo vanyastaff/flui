@@ -201,6 +201,16 @@ fn a_place_android_cannot_count_is_no_place() {
     assert_eq!(at(1e12, 5.0), None);
     assert_eq!(at(f64::NAN, 5.0), None);
     assert_eq!(at(0.0, 0.0), None);
+    let tall = |y: f64, height: f64| {
+        pixels(
+            Bounds::new(Point::new(0.0, y), Size::new(10.0, height)),
+            1.0,
+        )
+    };
+    assert_eq!(tall(5.0, 0.0), None);
+    assert_eq!(tall(-1e12, 5.0), None);
+    assert_eq!(tall(0.0, 1e12), None);
+    assert_eq!(at(0.0, 1e12), None);
 }
 
 #[test]
@@ -273,6 +283,7 @@ fn a_commit_of_one_form_leaves_the_user_in_the_other() {
         session.submit(&sent),
         [AutofillNotice::Commit, AutofillNotice::Entered(other)]
     );
+    assert_eq!(session.show(&forms, 2.0), [], "it is entered once");
     assert_eq!(session.submit(&sent), []);
     assert_eq!(
         session.submit(&left),
@@ -313,6 +324,7 @@ fn a_view_that_missed_a_post_is_told_the_form_to_save_and_how_the_window_stands(
     let again = page.session.tell_again(missed.clone());
     assert_eq!(again, [missed, stands.to_vec()].concat());
     let moved = vec![
+        AutofillNotice::Changed(name, "old".into()),
         AutofillNotice::Exited(password),
         AutofillNotice::Entered(name),
     ];
@@ -340,4 +352,47 @@ fn a_form_sent_while_its_focused_field_is_out_of_view_is_not_asked_about_as_it_c
     assert_eq!(page.session.submit(&sent), [AutofillNotice::Commit]);
     page.form.fields[NAME].shown = shown;
     assert_eq!(page.show(), [AutofillNotice::Shown(name, true)]);
+}
+
+#[test]
+fn only_an_edit_of_the_sent_field_or_leaving_it_has_it_entered_again() {
+    let mut page = Page::new();
+    let (name, password) = (page.id(NAME), page.id(PASSWORD));
+    page.focus(Some(PASSWORD));
+    page.show();
+    let sent = page.form.clone();
+    page.session.submit(&sent);
+    page.type_into(NAME, "ada");
+    assert_eq!(page.show(), [AutofillNotice::Changed(name, "ada".into())]);
+
+    // The sent field alone is not told for a while, and comes back hidden.
+    let mut without = page.form.clone();
+    let field = without.fields.pop().expect("the password");
+    assert_eq!(
+        page.session.show(&[without], 2.0),
+        [AutofillNotice::Shown(password, false)]
+    );
+    page.form.fields[PASSWORD].shown = None;
+    assert_eq!(page.show(), []);
+    page.form.fields[PASSWORD].shown = field.shown;
+    assert_eq!(page.show(), [AutofillNotice::Shown(password, true)]);
+
+    page.focus(None);
+    page.show();
+    page.focus(Some(PASSWORD));
+    assert_eq!(page.show(), [AutofillNotice::Entered(password)]);
+}
+
+#[test]
+fn a_commit_enters_no_field_of_another_form_that_is_out_of_view() {
+    let (mut first, second) = (Page::new(), Page::new());
+    let mut forms = [first.form.clone(), second.form];
+    let session = &mut first.session;
+    forms[0].fields[NAME].focused = true;
+    session.show(&forms, 2.0);
+    forms[0].fields[NAME].focused = false;
+    forms[1].fields[NAME].focused = true;
+    forms[1].fields[NAME].shown = None;
+    session.show(&forms, 2.0);
+    assert_eq!(session.submit(&forms[0]), [AutofillNotice::Commit]);
 }
