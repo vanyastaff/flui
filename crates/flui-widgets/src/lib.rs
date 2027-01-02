@@ -441,17 +441,18 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AnchoredText,
-        AspectRatio, AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup,
-        BlockSemantics, Branches, ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center,
-        ClipOval, ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox,
-        Column, ConstrainedBox, Container, ContentShape, CopySelectionTextIntent,
-        CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
-        DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits,
-        DefaultTextStyle, Directionality, Disclosure, DisclosureState, DotHandles, DragSlot,
-        Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus, ExcludeSemantics,
-        Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible, FlightDirection, Flow,
-        Focus, FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
+        AnimatedContainer, AnimatedOpacity, AnimatedSwitcher, AspectRatio, AutovalidateMode,
+        BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics, Branches,
+        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
+        ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
+        Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
+        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
+        DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
+        DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits, DefaultTextStyle,
+        Directionality, Disclosure, DisclosureState, DotHandles, DragSlot, Draggable, DropTarget,
+        EditableText, EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState,
+        FieldLines, FirstThatFits, FittedBox, Flex, Flexible, FlightDirection, Flow, Focus,
+        FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
         FractionalTranslation, FractionallySizedBox, Fullscreen, FutureBuilder, GeometryObserver,
         GestureDetector, Grid, GridCell, GridView, HandleInfo, HandleSide, Hero, HeroController,
         HeroMode, HitSlop, HoldOrientation, Icon, IconData, IconTheme, IconThemeData,
@@ -496,6 +497,7 @@ pub mod prelude {
     // an app author needs only this import.
     pub use flui_foundation::geometry::Axis;
     pub use flui_foundation::geometry::{EdgeInsets, Matrix4};
+    pub use flui_foundation::{TextDirection, ValueKey};
     pub use flui_interaction::gesture::{
         DragDownDetails, DragEndDetails, DragStartDetails, DragUpdateDetails, GestureEndReason,
         TapDetails,
@@ -511,8 +513,10 @@ pub mod prelude {
         WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, FilterQuality, ImageRepeat};
-    pub use flui_painting::styling::{Color, TableBorder};
-    pub use flui_painting::typography::TextBaseline;
+    pub use flui_painting::styling::{BorderRadius, BoxDecoration, Color, TableBorder};
+    pub use flui_painting::typography::{
+        FontWeight, TextAlign, TextBaseline, TextOverflow, TextStyle,
+    };
     pub use flui_painting::{Alignment, BoxFit, ImagePlacement};
     pub use flui_platform::input::pointer::PanZoomEvent;
     pub use flui_platform::{Brightness, InvalidLocale, Locale};

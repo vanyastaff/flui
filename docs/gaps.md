@@ -885,6 +885,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `flui run --trail` prints on this desktop alone: an Android application and a page have no `RUST_LOG` to add the target to. Their agent's `app.trail` has the same entries.
 - The entry closes when a timer's callback and an animation's listener name their lines, and `flui run --device <device> --trail` prints the trail.
 
+### A callback cannot move a value into the change it makes to a signal
+
+> **Environments:** all · **Who it hurts:** every application whose callback adds something to a list in a signal: it clones what it could move · **Parity:** none (the authoring API)
+
+- `Signal::update`, `with` and `peek` and those of a model and a field take an `FnMut` they call once ([ADR-0074](adr/ADR-0074-realm-scoped-signals.md)), so `notes.update(ctx, |list| list.push(note))` does not compile and the examples write `note.clone()`. The reason was a capture whose destructor panics while the updater unwinds, which [ADR-0281](adr/ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) has since left without a guard.
+- The entry closes when these take an `FnOnce`, with the state after a panic held as the tests of the signals hold it now.
+
 ### A pointer's hit test walks every row of a table
 
 > **Environments:** all · **Who it hurts:** Apps with a long `Table`, `Wrap` or `Grid` of rows, or a `Row`, `Column` or `ListBody` holding a child that is hit outside its size, under a mouse: every pointer event, and the check of a resting pointer after each frame, costs time in proportion to the rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)

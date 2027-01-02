@@ -655,11 +655,11 @@ pub mod prelude {
     pub use flui_material::{
         AlertDialog, AppBar, BackButton, Card, Checkbox, Chip, ColorScheme, DefaultTabController,
         Dialog, Divider, Drawer, ElevatedButton, FilledButton, FilterChip, FloatingActionButton,
-        IconButton, InkWell, ListTile, Material, MaterialApp, NavigationBar, NavigationDestination,
-        OutlinedButton, Radio, Scaffold, ScaffoldMessenger, ScaffoldMessengerHandle,
-        ScaffoldMessengerScope, SnackBar, Switch, Tab, TabBar, TabBarView, TabController,
-        TextButton, TextField, TextFormField, TextTheme, Theme, ThemeData, ThemeMode,
-        VerticalDivider, show_dialog,
+        IconButton, InkWell, InputDecoration, ListTile, Material, MaterialApp, NavigationBar,
+        NavigationDestination, OutlinedButton, Radio, Scaffold, ScaffoldMessenger,
+        ScaffoldMessengerHandle, ScaffoldMessengerScope, SnackBar, Switch, Tab, TabBar, TabBarView,
+        TabController, TextButton, TextField, TextFormField, TextTheme, Theme, ThemeData,
+        ThemeMode, VerticalDivider, show_dialog,
     };
     pub use flui_widgets::prelude::*;
 }

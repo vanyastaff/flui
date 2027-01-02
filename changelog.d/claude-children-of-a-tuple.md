@@ -4,6 +4,14 @@
   view: `Column::new((header, error.map(Banner::new), rows, footer))`. `TuplePart` names what fits
   ([ADR-0650](/docs/adr/ADR-0650-a-keyless-child-of-a-tuple-is-told-by-the-place-it-stands-in.md)).
 
+### Changed
+
+- **`flui-widgets`**, **`flui`**: the prelude also has `TextStyle`, `FontWeight`, `TextAlign`,
+  `TextOverflow`, `TextDirection`, `BoxDecoration`, `BorderRadius`, `ValueKey`, `FieldLines`,
+  `AnimatedContainer`, `AnimatedOpacity` and `AnimatedSwitcher`, and with Material `InputDecoration`.
+- **`flui-foundation`**: `signal.get(ctx)` in a callback is refused with the form that reads there,
+  `signal.peek(ctx, ..)`.
+
 ### Fixed
 
 - **`flui-view`**: a keyless child of a tuple keeps its state when the children on both sides of it
