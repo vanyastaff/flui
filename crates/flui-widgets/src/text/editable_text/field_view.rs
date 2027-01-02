@@ -98,7 +98,7 @@ pub(super) struct FieldMount {
 impl EditableTextRenderView {
     pub(super) fn build_render_object(&self, direction: TextDirection) -> RenderEditable {
         let style = self.text_style.clone();
-        let mut editable = RenderEditable::new(self.text.as_str(), style, direction)
+        let mut editable = RenderEditable::new_shared(self.text.shared_text(), style, direction)
             .with_placeholders(&self.placeholders)
             .with_text_align(self.text_align)
             .with_text_sizing(self.text_sizing.clone())
@@ -156,8 +156,11 @@ impl RenderView for EditableTextRenderView {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         *self.press_probe.borrow_mut() = ctx.press_probe();
-        let mut impact =
-            render_object.set_text(self.text.as_str(), &self.placeholders, &self.text_style);
+        let mut impact = render_object.set_shared_text(
+            self.text.shared_text(),
+            &self.placeholders,
+            &self.text_style,
+        );
         let (direction, language) = crate::Directionality::reading_of_render_object(ctx);
         impact |= render_object.set_text_direction(direction);
         impact |= render_object.set_language(language);
@@ -372,7 +375,7 @@ pub(super) fn build_field_view(
         ))
         .required(appearance.semantics.required)
         .identifier_if(appearance.semantics.identifier.as_ref())
-        .value(text.as_str());
+        .shared_value(text.shared_text());
     if appearance.read_only {
         semantics = semantics.read_only(true);
     }

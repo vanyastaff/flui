@@ -7,6 +7,7 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
+use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 
@@ -121,19 +122,30 @@ impl StatelessView for OutlinedButton {
 impl OutlinedButton {
     /// The button in its resolved style, enabled where it has a press to run.
     fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
-        let theme = Theme::of(ctx);
+        let (palette, label_large, theme_style) = Theme::of_fields(ctx, |fields| {
+            let colors = fields.get(ThemeData::FIELD_COLOR_SCHEME);
+            (
+                [
+                    colors.on_surface,
+                    colors.primary,
+                    colors.outline,
+                    Color::TRANSPARENT,
+                ],
+                fields.get(ThemeData::FIELD_TEXT_THEME).label_large.clone(),
+                fields
+                    .get(ThemeData::FIELD_OUTLINED_BUTTON_THEME)
+                    .as_ref()
+                    .and_then(|t| t.style.clone()),
+            )
+        });
         let mut core = ButtonStyleButtonCore::new(
-            DefaultStyle::new(Rc::clone(&theme), default_style),
+            DefaultStyle::new(palette, label_large, default_style),
             self.child.clone(),
         )
         .style(self.style.clone());
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
-        if let Some(theme_style) = theme
-            .outlined_button_theme
-            .as_ref()
-            .and_then(|t| t.style.clone())
-        {
+        if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
         core.press(press)
@@ -145,25 +157,24 @@ impl OutlinedButton {
 /// Verbatim, field-by-field port of `_OutlinedButtonDefaultsM3`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/outlined_button.dart:461`), narrowed to the slots —
 /// see [`OutlinedButton`]'s docs.
-fn default_style(theme: &ThemeData) -> ButtonStyle {
-    let colors = theme.color_scheme;
-
+fn default_style(
+    [on_surface, primary, outline, _]: [Color; 4],
+    label_large: Option<TextStyle>,
+) -> ButtonStyle {
     ButtonStyle {
-        text_style: Some(WidgetStateProperty::all(
-            theme.text_theme.label_large.clone(),
-        )),
+        text_style: Some(WidgetStateProperty::all(label_large)),
         background_color: Some(WidgetStateProperty::all(Some(
             flui_sdk::painting::styling::Color::TRANSPARENT,
         ))),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.38)
+                on_surface.with_opacity(0.38)
             } else {
-                colors.primary
+                primary
             })
         })),
         overlay_color: Some(WidgetStateProperty::resolve_with(move |states| {
-            pressed_hovered_overlay(states, colors.primary)
+            pressed_hovered_overlay(states, primary)
         })),
         elevation: Some(WidgetStateProperty::all(Some(0.0))),
         shadow_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
@@ -174,11 +185,11 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
         maximum_size: Some(WidgetStateProperty::all(Some(Size::INFINITY))),
         side: Some(WidgetStateProperty::resolve_with(move |states| {
             let color = if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.12)
+                on_surface.with_opacity(0.12)
             } else if states.contains_state(WidgetState::FocusVisible) {
-                colors.primary
+                primary
             } else {
-                colors.outline
+                outline
             };
             Some(BorderSide::new(color, 1.0, BorderStyle::Solid))
         })),

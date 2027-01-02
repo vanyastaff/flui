@@ -6,9 +6,9 @@ use std::ops::Range;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::typography::{
-    InlineSpan, LineSide, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
-    TextDecoration, TextLanguage, TextLineBounds, TextLineLayout, TextPosition, TextRange,
-    TextSpan, TextStyle,
+    InlineSpan, LineSide, PlaceholderAlignment, PlaceholderSpan, SharedText, TextAlign,
+    TextBaseline, TextBox, TextDecoration, TextLanguage, TextLineBounds, TextLineLayout,
+    TextPosition, TextRange, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, Invalidation, LinesMemo, LongTextPainter, TextConstraints, TextMeasurement,
@@ -39,7 +39,14 @@ pub(super) struct LaidLines<'a> {
 #[derive(Debug)]
 pub(super) enum FieldText {
     Line(Box<Line>),
-    Lines(Box<LongTextPainter>),
+    Lines(Box<BlockLines>),
+}
+
+/// Multi-line block layout paired with the last shared text buffer for `O(1)` non-edit checks.
+#[derive(Debug)]
+pub(super) struct BlockLines {
+    painter: LongTextPainter,
+    shared: Option<SharedText>,
 }
 
 /// A text on one line: one span, cut where its placeholders stand.
@@ -53,9 +60,14 @@ pub(super) struct Line {
 /// A text with placeholders in it, whole.
 #[derive(Debug)]
 struct Embedding {
-    text: String,
+    text: SharedText,
     /// The byte of each placeholder's character, in text order.
     placeholders: Vec<usize>,
+}
+
+#[inline]
+fn same_shared(a: &SharedText, b: &SharedText) -> bool {
+    std::ptr::eq(a.as_str().as_ptr(), b.as_str().as_ptr()) && a.len() == b.len()
 }
 
 /// Asks whichever painter there is.
@@ -66,7 +78,10 @@ macro_rules! ask {
                 let $painter = &line.painter;
                 $answer
             }
-            FieldText::Lines($painter) => $answer,
+            FieldText::Lines(lines) => {
+                let $painter = &lines.painter;
+                $answer
+            }
         }
     };
 }
@@ -108,8 +123,15 @@ impl Line {
 
     fn text(&self) -> &str {
         match &self.embedding {
-            Some(embedding) => &embedding.text,
+            Some(embedding) => embedding.text.as_str(),
             None => self.root().text.as_deref().unwrap_or_default(),
+        }
+    }
+
+    fn shared_text(&self) -> Option<&SharedText> {
+        match &self.embedding {
+            Some(embedding) => Some(&embedding.text),
+            None => self.root().text.as_ref(),
         }
     }
 
@@ -128,15 +150,25 @@ impl Line {
         if (self.text(), self.placeholders(), self.style()) == (text, placeholders, style) {
             return Invalidation::None;
         }
+        self.apply_shared(SharedText::from(text), placeholders, style)
+    }
+
+    fn apply_shared(
+        &mut self,
+        text: SharedText,
+        placeholders: &[usize],
+        style: &TextStyle,
+    ) -> Invalidation {
         let span = if placeholders.is_empty() {
             self.embedding = None;
             TextSpan::styled(text, style.clone()).into()
         } else {
+            let span = Self::embedding_span(text.as_str(), placeholders, style.clone());
             self.embedding = Some(Box::new(Embedding {
-                text: text.to_owned(),
+                text,
                 placeholders: placeholders.to_vec(),
             }));
-            Self::embedding_span(text, placeholders, style.clone())
+            span
         };
         self.painter.set_text(Some(span))
     }
@@ -145,6 +177,11 @@ impl Line {
 impl FieldText {
     /// `text` on one line.
     pub(super) fn new(text: String, style: TextStyle, direction: TextDirection) -> Self {
+        Self::new_shared(SharedText::from(text), style, direction)
+    }
+
+    /// `text` on one line, sharing an existing immutable buffer.
+    pub(super) fn new_shared(text: SharedText, style: TextStyle, direction: TextDirection) -> Self {
         let painter = TextPainter::new()
             .with_text(TextSpan::styled(text, style))
             .with_text_direction(direction)
@@ -157,20 +194,30 @@ impl FieldText {
 
     /// Lays the text out on one line or on `many`, with every setting as it was.
     pub(super) fn set_many(&mut self, many: bool) {
+        let shared = self.shared_text().cloned();
         let mut other = match &*self {
-            Self::Line(line) if many => Self::Lines(Box::new(LongTextPainter::new(
-                line.text(),
-                line.style().clone(),
-                self.text_direction(),
-            ))),
-            Self::Lines(lines) if !many => Self::new(
-                lines.text().to_owned(),
-                lines.style().clone(),
-                lines.text_direction(),
+            Self::Line(line) if many => Self::Lines(Box::new(BlockLines {
+                painter: LongTextPainter::new(
+                    line.text(),
+                    line.style().clone(),
+                    self.text_direction(),
+                ),
+                shared: shared.clone(),
+            })),
+            Self::Lines(lines) if !many => Self::new_shared(
+                shared
+                    .clone()
+                    .unwrap_or_else(|| SharedText::from(lines.painter.text())),
+                lines.painter.style().clone(),
+                lines.painter.text_direction(),
             ),
             Self::Line(_) | Self::Lines(_) => return,
         };
-        let _ = other.set(self.text(), self.placeholders(), self.style());
+        if let Some(shared) = shared {
+            let _ = other.set_shared(shared, self.placeholders(), self.style());
+        } else {
+            let _ = other.set(self.text(), self.placeholders(), self.style());
+        }
         let _ = other.set_language(self.language());
         let _ = other.set_text_align(self.text_align());
         let _ = other.set_text_sizing(self.text_sizing().cloned());
@@ -181,14 +228,21 @@ impl FieldText {
     pub(super) fn text(&self) -> &str {
         match self {
             Self::Line(line) => line.text(),
-            Self::Lines(lines) => lines.text(),
+            Self::Lines(lines) => lines.painter.text(),
+        }
+    }
+
+    pub(super) fn shared_text(&self) -> Option<&SharedText> {
+        match self {
+            Self::Line(line) => line.shared_text(),
+            Self::Lines(lines) => lines.shared.as_ref(),
         }
     }
 
     pub(super) fn style(&self) -> &TextStyle {
         match self {
             Self::Line(line) => line.style(),
-            Self::Lines(lines) => lines.style(),
+            Self::Lines(lines) => lines.painter.style(),
         }
     }
 
@@ -196,7 +250,7 @@ impl FieldText {
     pub(super) fn placeholders(&self) -> &[usize] {
         match self {
             Self::Line(line) => line.placeholders(),
-            Self::Lines(lines) => lines.placeholders(),
+            Self::Lines(lines) => lines.painter.placeholders(),
         }
     }
 
@@ -217,14 +271,76 @@ impl FieldText {
         match self {
             Self::Line(line) => line.set(text, placeholders, style),
             Self::Lines(lines) => {
-                let styled = if lines.style() == style {
+                lines.shared = None;
+                let styled = if lines.painter.style() == style {
                     Invalidation::None
                 } else {
-                    lines.set_style(style.clone())
+                    lines.painter.set_style(style.clone())
                 };
-                lines.set_text(text, placeholders).max(styled)
+                lines.painter.set_text(text, placeholders).max(styled)
             }
         }
+    }
+
+    /// Sets `text` from an already-shared buffer, short-circuiting non-edit rebuilds by pointer
+    /// equality in `O(1)` without scanning the document string. Returns `(edited, invalidation)`.
+    pub(super) fn set_shared(
+        &mut self,
+        text: SharedText,
+        placeholders: &[usize],
+        style: &TextStyle,
+    ) -> (bool, Invalidation) {
+        let ptr_same = self
+            .shared_text()
+            .is_some_and(|prev| same_shared(prev, &text));
+        if ptr_same && placeholders == self.placeholders() {
+            if self.style() == style {
+                return (false, Invalidation::None);
+            }
+            let invalidation = match self {
+                Self::Line(line) => line.apply_shared(text, placeholders, style),
+                Self::Lines(lines) => lines.painter.set_style(style.clone()),
+            };
+            return (false, invalidation);
+        }
+        let edited = !ptr_same && text.as_str() != self.text();
+        let valid = if are_in(text.as_str(), placeholders) {
+            placeholders
+        } else {
+            &[]
+        };
+        if !edited && valid == self.placeholders() && self.style() == style {
+            match self {
+                Self::Line(line) if valid.is_empty() => {
+                    if text.len() > 23 {
+                        let _ = line.apply_shared(text, valid, style);
+                    }
+                }
+                Self::Line(line) => {
+                    if let Some(embedding) = line.embedding.as_mut() {
+                        embedding.text = text;
+                    }
+                }
+                Self::Lines(lines) => {
+                    lines.shared = Some(text);
+                }
+            }
+            return (false, Invalidation::None);
+        }
+        let invalidation = match self {
+            Self::Line(line) => line.apply_shared(text, valid, style),
+            Self::Lines(lines) => {
+                let styled = if lines.painter.style() == style {
+                    Invalidation::None
+                } else {
+                    lines.painter.set_style(style.clone())
+                };
+                let inv = lines.painter.set_text(text.as_str(), valid).max(styled);
+                lines.shared = Some(text);
+                inv
+            }
+        };
+        (edited, invalidation)
     }
 
     pub(super) fn text_align(&self) -> TextAlign {
@@ -235,7 +351,7 @@ impl FieldText {
     pub(super) fn set_text_align(&mut self, align: TextAlign) -> bool {
         let set = match self {
             Self::Line(line) => line.painter.set_text_align(align),
-            Self::Lines(lines) => lines.set_text_align(align),
+            Self::Lines(lines) => lines.painter.set_text_align(align),
         };
         set != Invalidation::None
     }
@@ -243,7 +359,7 @@ impl FieldText {
     pub(super) fn text_direction(&self) -> TextDirection {
         match self {
             Self::Line(line) => line.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            Self::Lines(lines) => lines.text_direction(),
+            Self::Lines(lines) => lines.painter.text_direction(),
         }
     }
 
@@ -255,7 +371,7 @@ impl FieldText {
         match self {
             Self::Line(line) => line.painter.set_text_direction(Some(direction)),
             Self::Lines(lines) => {
-                let _ = lines.set_text_direction(direction);
+                let _ = lines.painter.set_text_direction(direction);
             }
         }
         true
@@ -269,7 +385,7 @@ impl FieldText {
     pub(super) fn set_language(&mut self, language: Option<TextLanguage>) -> bool {
         let set = match self {
             Self::Line(line) => line.painter.set_language(language),
-            Self::Lines(lines) => lines.set_language(language),
+            Self::Lines(lines) => lines.painter.set_language(language),
         };
         set != Invalidation::None
     }
@@ -284,7 +400,7 @@ impl FieldText {
         match self {
             Self::Line(line) => line.painter.set_text_sizing(sizing),
             Self::Lines(lines) => {
-                let _ = lines.set_text_sizing(sizing);
+                let _ = lines.painter.set_text_sizing(sizing);
             }
         }
         changed
@@ -300,7 +416,7 @@ impl FieldText {
         match self {
             Self::Line(line) => line.painter.set_font_weight_adjustment(adjustment),
             Self::Lines(lines) => {
-                let _ = lines.set_font_weight_adjustment(adjustment);
+                let _ = lines.painter.set_font_weight_adjustment(adjustment);
             }
         }
         self.font_weight_adjustment() != previous
@@ -323,7 +439,7 @@ impl FieldText {
                 &mut line.painter,
                 TextConstraints::of_width(min_width, max_width),
             ),
-            Self::Lines(lines) => lines.layout(measurement, min_width, max_width),
+            Self::Lines(lines) => lines.painter.layout(measurement, min_width, max_width),
         }
     }
 
@@ -338,7 +454,7 @@ impl FieldText {
                 &line.painter,
                 TextConstraints::of_width(min_width, max_width),
             ),
-            Self::Lines(lines) => lines.dry_size(measurement, min_width, max_width),
+            Self::Lines(lines) => lines.painter.dry_size(measurement, min_width, max_width),
         }
     }
 
@@ -356,6 +472,7 @@ impl FieldText {
                 baseline,
             ),
             Self::Lines(lines) => lines
+                .painter
                 .dry_baseline(measurement, min_width, max_width, baseline)
                 .map(Some),
         }
@@ -367,7 +484,7 @@ impl FieldText {
     ) -> Result<f64, TextMeasurementError> {
         match self {
             Self::Line(line) => measurement.min_intrinsic_width(&line.painter),
-            Self::Lines(lines) => Ok(lines.intrinsic_widths(measurement)?.0),
+            Self::Lines(lines) => Ok(lines.painter.intrinsic_widths(measurement)?.0),
         }
     }
 
@@ -377,7 +494,7 @@ impl FieldText {
     ) -> Result<f64, TextMeasurementError> {
         match self {
             Self::Line(line) => measurement.max_intrinsic_width(&line.painter),
-            Self::Lines(lines) => Ok(lines.intrinsic_widths(measurement)?.1),
+            Self::Lines(lines) => Ok(lines.painter.intrinsic_widths(measurement)?.1),
         }
     }
 
@@ -390,7 +507,7 @@ impl FieldText {
     pub(super) fn first_baseline(&self, baseline: TextBaseline) -> f64 {
         match self {
             Self::Line(line) => line.painter.compute_distance_to_actual_baseline(baseline),
-            Self::Lines(lines) => lines.first_baseline(baseline),
+            Self::Lines(lines) => lines.painter.first_baseline(baseline),
         }
     }
 
@@ -400,7 +517,7 @@ impl FieldText {
         match self {
             Self::Line(line) if line.embedding.is_none() => SmallVec::new(),
             Self::Line(line) => line.painter.placeholder_rects().into(),
-            Self::Lines(lines) => lines.placeholder_rects().collect(),
+            Self::Lines(lines) => lines.painter.placeholder_rects().collect(),
         }
     }
 
@@ -462,7 +579,7 @@ impl FieldText {
                 };
                 (Some(laid), None)
             }
-            Self::Lines(lines) => (None, Some(lines.line_layouts())),
+            Self::Lines(lines) => (None, Some(lines.painter.line_layouts())),
         };
         let blocks = blocks.into_iter().flatten().map(|block| LaidLines {
             text: block.text,
@@ -487,7 +604,7 @@ impl FieldText {
             Self::Line(line) => line
                 .painter
                 .paint_with_decorations(canvas, offset, decorated),
-            Self::Lines(lines) => lines.paint(canvas, offset, shown, decorated),
+            Self::Lines(lines) => lines.painter.paint(canvas, offset, shown, decorated),
         }
     }
 }

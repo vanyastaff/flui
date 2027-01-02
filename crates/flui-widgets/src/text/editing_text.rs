@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::num::NonZeroU64;
 use std::ops::{Deref, Range};
 use std::rc::Rc;
@@ -244,6 +244,9 @@ pub struct EditingText {
     text: String,
     /// Sorted by offset, with no offset and no id twice, each offset that of a [`MARK`].
     placeholders: Vec<Placeholder>,
+    /// Lazily materialized shared buffer reused across `Semantics` and `RenderEditable` until the
+    /// next edit.
+    shared_text: OnceCell<flui_painting::typography::SharedText>,
 }
 
 impl EditingText {
@@ -251,6 +254,14 @@ impl EditingText {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// The text as a shared immutable buffer, allocated at most once between edits.
+    #[must_use]
+    pub(crate) fn shared_text(&self) -> flui_painting::typography::SharedText {
+        self.shared_text
+            .get_or_init(|| flui_painting::typography::SharedText::from(self.text.as_str()))
+            .clone()
     }
 
     /// Replaces the bytes of `range` with `text`, whatever `text` holds.
@@ -271,6 +282,7 @@ impl EditingText {
         self.checked(&range)?;
         let gone = follow(&mut self.placeholders, &self.text, range.clone(), text);
         self.text.replace_range(range, text);
+        self.shared_text.take();
         // The contents are dropped last, once the value is whole without them.
         self.placeholders.drain(gone);
         Ok(())
@@ -292,6 +304,7 @@ impl EditingText {
         let id = placeholder.id;
         insert(&mut self.placeholders, at, placeholder);
         self.text.insert(at, MARK);
+        self.shared_text.take();
         Ok(id)
     }
 
@@ -378,6 +391,7 @@ impl EditingText {
         Self {
             text: self.text[range.clone()].to_owned(),
             placeholders: rebased(held, |offset| offset - range.start).collect(),
+            shared_text: OnceCell::new(),
         }
     }
 
@@ -431,6 +445,10 @@ impl PartialEq for Placeholder {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "shared_text is an internal lazy cache of text"
+)]
 impl std::fmt::Debug for EditingText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.placeholders.is_empty() {
@@ -449,6 +467,7 @@ impl From<String> for EditingText {
         Self {
             text,
             placeholders: Vec::new(),
+            shared_text: OnceCell::new(),
         }
     }
 }
@@ -712,6 +731,7 @@ impl EditingSnapshot {
         if let Some(value) = Rc::get_mut(&mut self.0) {
             list(&mut value.placeholders, &value.text);
             value.text.replace_range(range, text);
+            value.shared_text.take();
             return;
         }
         let old = &*self.0;
@@ -724,6 +744,7 @@ impl EditingSnapshot {
         *self = EditingText {
             text: whole,
             placeholders,
+            shared_text: OnceCell::new(),
         }
         .into();
     }
@@ -820,9 +841,11 @@ impl EditingSnapshot {
             let gone = follow(&mut placeholders, &self.text, range, &written.text[by]);
             placeholders.drain(gone);
         }
+        let written_value = EditingText::from(written);
         EditingText {
-            text: EditingText::from(written).text,
+            text: written_value.text,
             placeholders,
+            shared_text: written_value.shared_text,
         }
         .into()
     }
@@ -848,7 +871,16 @@ impl EditingSnapshot {
         if self.placeholders.is_empty() {
             return self.clone();
         }
-        EditingText::from(self.as_str()).into()
+        let shared_text = OnceCell::new();
+        if let Some(cached) = self.shared_text.get() {
+            let _ = shared_text.set(cached.clone());
+        }
+        EditingText {
+            text: self.as_str().to_owned(),
+            placeholders: Vec::new(),
+            shared_text,
+        }
+        .into()
     }
 }
 

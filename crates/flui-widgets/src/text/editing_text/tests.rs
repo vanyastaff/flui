@@ -504,3 +504,52 @@ fn a_handle_acts_on_its_own_controller_and_does_not_hold_it() {
     assert_eq!(alive.get(), 0, "neither handle kept a controller");
     assert!(!in_a.remove() && !in_b.remove());
 }
+
+#[test]
+fn shared_text_caches_once_across_reads_and_invalidates_on_in_place_edit() {
+    let mut orphans = Orphans::default();
+    let short = EditingSnapshot::from(EditingText::from("short inline"));
+    assert_eq!(
+        allocations(|| {
+            assert_eq!(short.shared_text().as_str(), "short inline");
+        }),
+        0,
+        "inline SmolStr shared_text allocates nothing"
+    );
+
+    let mut snapshot = EditingSnapshot::from(EditingText::from(
+        "long heap-backed shared document exceeding inline smolstr",
+    ));
+    let first = snapshot.shared_text();
+    assert_eq!(
+        first.as_str(),
+        "long heap-backed shared document exceeding inline smolstr"
+    );
+    assert_eq!(
+        allocations(|| {
+            let second = snapshot.shared_text();
+            let alone = snapshot.text_alone().shared_text();
+            assert!(std::ptr::eq(
+                first.as_str().as_ptr(),
+                second.as_str().as_ptr()
+            ));
+            assert!(std::ptr::eq(
+                first.as_str().as_ptr(),
+                alone.as_str().as_ptr()
+            ));
+        }),
+        0,
+        "repeated shared_text and text_alone reads allocate nothing"
+    );
+
+    snapshot.replace(0..4, "next", &mut orphans);
+    let updated = snapshot.shared_text();
+    assert_eq!(
+        updated.as_str(),
+        "next heap-backed shared document exceeding inline smolstr"
+    );
+    assert!(!std::ptr::eq(
+        first.as_str().as_ptr(),
+        updated.as_str().as_ptr()
+    ));
+}

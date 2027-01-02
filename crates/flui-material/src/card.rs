@@ -216,38 +216,37 @@ struct ResolvedCardStyle {
 /// through `ThemeData.card_theme`'s own field before the M3 default
 /// constant.
 fn resolve_style(
-    theme: &ThemeData,
-    variant: CardVariant,
-    color: Option<Color>,
-    elevation: Option<f64>,
-    shadow_color: Option<Color>,
-    shape: Option<MaterialShape>,
-    margin: Option<EdgeInsets>,
+    colors: &crate::color_scheme::ColorScheme,
+    card_theme: Option<&crate::theme_data::CardThemeData>,
+    view: &Card,
 ) -> ResolvedCardStyle {
-    let card_theme = theme.card_theme.as_ref();
-
-    let color = color
+    let color = view
+        .color
         .or_else(|| card_theme.and_then(|t| t.color))
-        .unwrap_or(match variant {
-            CardVariant::Elevated => theme.color_scheme.surface_container_low,
-            CardVariant::Filled => theme.color_scheme.surface_container_highest,
-            CardVariant::Outlined => theme.color_scheme.surface,
+        .unwrap_or(match view.variant {
+            CardVariant::Elevated => colors.surface_container_low,
+            CardVariant::Filled => colors.surface_container_highest,
+            CardVariant::Outlined => colors.surface,
         });
-    let elevation = elevation
+    let elevation = view
+        .elevation
         .or_else(|| card_theme.and_then(|t| t.elevation))
-        .unwrap_or(match variant {
+        .unwrap_or(match view.variant {
             CardVariant::Elevated => DEFAULT_ELEVATION,
             CardVariant::Filled | CardVariant::Outlined => 0.0,
         });
-    let shadow_color = shadow_color
+    let shadow_color = view
+        .shadow_color
         .or_else(|| card_theme.and_then(|t| t.shadow_color))
-        .unwrap_or(theme.color_scheme.shadow);
-    let shape = shape
+        .unwrap_or(colors.shadow);
+    let shape = view
+        .shape
         .or_else(|| card_theme.and_then(|t| t.shape))
         .unwrap_or_else(|| {
             MaterialShape::RoundedRect(BorderRadius::all(Radius::circular(DEFAULT_CORNER_RADIUS)))
         });
-    let margin = margin
+    let margin = view
+        .margin
         .or_else(|| card_theme.and_then(|t| t.margin))
         .unwrap_or_else(|| EdgeInsets::all(DEFAULT_MARGIN));
 
@@ -262,22 +261,23 @@ fn resolve_style(
 
 impl StatelessView for Card {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let theme = Theme::of(ctx);
-        let ResolvedCardStyle {
-            color,
-            elevation,
-            shadow_color,
-            shape,
-            margin,
-        } = resolve_style(
-            &theme,
-            self.variant,
-            self.color,
-            self.elevation,
-            self.shadow_color,
-            self.shape,
-            self.margin,
-        );
+        let (
+            ResolvedCardStyle {
+                color,
+                elevation,
+                shadow_color,
+                shape,
+                margin,
+            },
+            outline_variant,
+        ) = Theme::of_fields(ctx, |fields| {
+            let colors = fields.get(ThemeData::FIELD_COLOR_SCHEME);
+            let card_theme = fields.get(ThemeData::FIELD_CARD_THEME).as_ref();
+            (
+                resolve_style(colors, card_theme, self),
+                colors.outline_variant,
+            )
+        });
 
         let mut material = Material::new()
             .color(color)
@@ -286,7 +286,7 @@ impl StatelessView for Card {
             .shape(shape)
             .clip_behavior(self.clip_behavior.unwrap_or(Clip::None));
         let outline = (self.variant == CardVariant::Outlined)
-            .then(|| BorderSide::new(theme.color_scheme.outline_variant, 1.0, BorderStyle::Solid));
+            .then(|| BorderSide::new(outline_variant, 1.0, BorderStyle::Solid));
         if let Some(side) = self.side.or(outline) {
             material = material.side(side);
         }

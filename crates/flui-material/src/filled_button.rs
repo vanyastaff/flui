@@ -7,12 +7,15 @@ use std::sync::Arc;
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
+use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{BoundPress, Intent, Press, WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
 use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
+use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -29,13 +32,12 @@ enum FilledButtonVariant {
 }
 
 impl FilledButtonVariant {
-    /// The variant's table against `theme`.
-    fn default_style(self, theme: Rc<ThemeData>) -> DefaultStyle {
-        let table: fn(&ThemeData) -> ButtonStyle = match self {
-            Self::Filled => |theme| default_style(theme, Self::Filled),
-            Self::Tonal => |theme| default_style(theme, Self::Tonal),
+    const fn palette(self, colors: &ColorScheme) -> [Color; 4] {
+        let (background, foreground) = match self {
+            Self::Filled => (colors.primary, colors.on_primary),
+            Self::Tonal => (colors.secondary_container, colors.on_secondary_container),
         };
-        DefaultStyle::new(theme, table)
+        [colors.on_surface, background, foreground, colors.shadow]
     }
 }
 
@@ -154,9 +156,19 @@ impl StatelessView for FilledButton {
 impl FilledButton {
     /// The button in its resolved style, enabled where it has a press to run.
     fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
-        let theme = Theme::of(ctx);
+        let variant = self.variant;
+        let (palette, label_large, theme_style) = Theme::of_fields(ctx, |fields| {
+            (
+                variant.palette(fields.get(ThemeData::FIELD_COLOR_SCHEME)),
+                fields.get(ThemeData::FIELD_TEXT_THEME).label_large.clone(),
+                fields
+                    .get(ThemeData::FIELD_FILLED_BUTTON_THEME)
+                    .as_ref()
+                    .and_then(|t| t.style.clone()),
+            )
+        });
         let mut core = ButtonStyleButtonCore::new(
-            self.variant.default_style(Rc::clone(&theme)),
+            DefaultStyle::new(palette, label_large, default_style),
             self.child.clone(),
         )
         .style(self.style.clone());
@@ -165,11 +177,7 @@ impl FilledButton {
         // variant shares the same `filled_button_theme` slot as the plain
         // variant, matching Flutter (one `FilledButtonThemeData` for
         // both `FilledButton` constructors).
-        if let Some(theme_style) = theme
-            .filled_button_theme
-            .as_ref()
-            .and_then(|t| t.style.clone())
-        {
+        if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
         core.press(press)
@@ -182,27 +190,22 @@ impl FilledButton {
 /// (`variant: Filled`) / `_FilledTonalButtonDefaultsM3` (`variant: Tonal`)
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/filled_button.dart:532` and `:673`), narrowed to the slots —
 /// see [`FilledButton`]'s docs.
-fn default_style(theme: &ThemeData, variant: FilledButtonVariant) -> ButtonStyle {
-    let colors = theme.color_scheme;
-    let (background, foreground) = match variant {
-        FilledButtonVariant::Filled => (colors.primary, colors.on_primary),
-        FilledButtonVariant::Tonal => (colors.secondary_container, colors.on_secondary_container),
-    };
-
+fn default_style(
+    [on_surface, background, foreground, shadow]: [Color; 4],
+    label_large: Option<TextStyle>,
+) -> ButtonStyle {
     ButtonStyle {
-        text_style: Some(WidgetStateProperty::all(
-            theme.text_theme.label_large.clone(),
-        )),
+        text_style: Some(WidgetStateProperty::all(label_large)),
         background_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.12)
+                on_surface.with_opacity(0.12)
             } else {
                 background
             })
         })),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
             Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.38)
+                on_surface.with_opacity(0.38)
             } else {
                 foreground
             })
@@ -236,7 +239,7 @@ fn default_style(theme: &ThemeData, variant: FilledButtonVariant) -> ButtonStyle
             // resolve to 0.0.
             Some(0.0)
         })),
-        shadow_color: Some(WidgetStateProperty::all(Some(colors.shadow))),
+        shadow_color: Some(WidgetStateProperty::all(Some(shadow))),
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,
@@ -273,7 +276,10 @@ mod tests {
     #[test]
     fn filled_elevation_disabled_wins_over_hovered() {
         let theme = ThemeData::light();
-        let style = default_style(&theme, FilledButtonVariant::Filled);
+        let style = default_style(
+            FilledButtonVariant::Filled.palette(&theme.color_scheme),
+            theme.text_theme.label_large,
+        );
         let disabled_and_hovered =
             WidgetStates::from(WidgetState::Disabled).with_state(WidgetState::Hovered);
         assert_eq!(

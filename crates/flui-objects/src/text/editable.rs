@@ -159,8 +159,22 @@ impl RenderEditable {
     /// its own widget-level default.
     #[must_use]
     pub fn new(text: impl Into<String>, style: TextStyle, direction: TextDirection) -> Self {
+        Self::new_shared(
+            flui_painting::typography::SharedText::from(text.into()),
+            style,
+            direction,
+        )
+    }
+
+    /// Creates editable text backed by an existing shared buffer without copying it.
+    #[must_use]
+    pub fn new_shared(
+        text: flui_painting::typography::SharedText,
+        style: TextStyle,
+        direction: TextDirection,
+    ) -> Self {
         Self {
-            text: FieldText::new(text.into(), style, direction),
+            text: FieldText::new_shared(text, style, direction),
             inline_parts: InlineParts::new(),
             caret_byte_offset: 0,
             show_caret: false,
@@ -190,8 +204,13 @@ impl RenderEditable {
         if placeholders == self.text.placeholders() {
             return self;
         }
-        let (text, style) = (self.text.text().to_owned(), self.text.style().clone());
-        let _ = self.text.set(&text, placeholders, &style);
+        let style = self.text.style().clone();
+        if let Some(shared) = self.text.shared_text().cloned() {
+            let _ = self.text.set_shared(shared, placeholders, &style);
+        } else {
+            let text = self.text.text().to_owned();
+            let _ = self.text.set(&text, placeholders, &style);
+        }
         self
     }
 
@@ -363,6 +382,26 @@ impl RenderEditable {
     ) -> flui_rendering::RenderUpdateImpact {
         let edited = text != self.plain_text();
         let invalidation = self.text.set(text, placeholders, style);
+        self.finish_text_update(edited, invalidation)
+    }
+
+    /// [`Self::set_text`] from an already-shared buffer: short-circuits non-edit updates by
+    /// buffer pointer equality in `O(1)` without scanning the document string.
+    pub fn set_shared_text(
+        &mut self,
+        text: flui_painting::typography::SharedText,
+        placeholders: &[usize],
+        style: &TextStyle,
+    ) -> flui_rendering::RenderUpdateImpact {
+        let (edited, invalidation) = self.text.set_shared(text, placeholders, style);
+        self.finish_text_update(edited, invalidation)
+    }
+
+    fn finish_text_update(
+        &mut self,
+        edited: bool,
+        invalidation: Invalidation,
+    ) -> flui_rendering::RenderUpdateImpact {
         if edited {
             self.mark_caret_moved();
             self.caret_byte_offset = self.safe_caret_offset(self.caret_byte_offset);
@@ -1524,6 +1563,50 @@ mod align_tests {
             );
             let _ = field.set_lines(other, None);
             assert_eq!(field.text.language(), language, "{lines:?}: across lines");
+        }
+    }
+
+    #[test]
+    fn shared_text_short_circuits_identical_buffer_and_relays_out_on_edit() {
+        use flui_painting::typography::SharedText;
+
+        let initial = SharedText::from("shared document text exceeding inline smolstr");
+        let style = TextStyle::default();
+        for lines in [FieldLines::ONE, FieldLines::many(..)] {
+            let mut field =
+                RenderEditable::new_shared(initial.clone(), style.clone(), TextDirection::Ltr)
+                    .with_lines(lines, None);
+            assert_eq!(
+                field.set_shared_text(initial.clone(), &[], &style),
+                RenderUpdateImpact::NONE,
+                "{lines:?}: identical SharedText pointer must short-circuit"
+            );
+            let distinct_equal = SharedText::from(String::from(
+                "shared document text exceeding inline smolstr",
+            ));
+            assert_eq!(
+                field.set_shared_text(distinct_equal.clone(), &[], &style),
+                RenderUpdateImpact::NONE,
+                "{lines:?}: equal text in a new allocation reports no impact and updates cached pointer"
+            );
+            assert_eq!(
+                field.set_shared_text(distinct_equal, &[], &style),
+                RenderUpdateImpact::NONE,
+                "{lines:?}: second pass hits pointer fast path"
+            );
+            let bigger = style.clone().with_font_size(24.0);
+            assert_eq!(
+                field.set_shared_text(initial.clone(), &[], &bigger),
+                RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
+                "{lines:?}: style change with unchanged SharedText pointer still relays out"
+            );
+            let edited = SharedText::from("edited document");
+            assert_eq!(
+                field.set_shared_text(edited, &[], &bigger),
+                RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
+                "{lines:?}: text edit relays out"
+            );
+            assert_eq!(field.plain_text(), "edited document");
         }
     }
 }
