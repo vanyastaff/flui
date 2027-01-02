@@ -1,10 +1,19 @@
-error[E0502]: cannot borrow `painter` as mutable because it is also borrowed as immutable
-  --> tests/compile_fail/laid_out_text_forbids_invalidating_mutation.rs:18:5
+error[E0499]: cannot borrow `*painter` as mutable more than once at a time
+  --> tests/compile_fail/laid_out_text_forbids_invalidating_mutation.rs:11:5
    |
-15 |     let laid = painter
+10 |     let laid = painter.layout_checked(ctx, 0.0, 200.0).expect("lays out");
+   |                ------- first mutable borrow occurs here
+11 |     painter.set_max_lines(Some(1));
+   |     ^^^^^^^ second mutable borrow occurs here
+12 |     let _size = laid.size();
+   |                 ---- first borrow later used here
+
+error[E0502]: cannot borrow `*painter` as mutable because it is also borrowed as immutable
+  --> tests/compile_fail/laid_out_text_forbids_invalidating_mutation.rs:17:5
+   |
+16 |     let laid = painter.as_laid_out().expect("already laid out");
    |                ------- immutable borrow occurs here
-...
-18 |     painter.set_max_lines(Some(1));
+17 |     painter.set_max_lines(Some(1));
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
-19 |     let _size = laid.size();
+18 |     let _size = laid.size();
    |                 ---- immutable borrow later used here
