@@ -269,10 +269,11 @@ impl FrameSink for ScriptedSink {
         self.keeps_timings.push(keep);
     }
 
-    fn take_frame_timings(&mut self, into: &mut Vec<FrameTiming>) {
+    fn take_frame_timings(&mut self, into: &mut Vec<FrameTiming>) -> u64 {
         if let Some(timings) = &mut self.frame_timings {
             timings(&self.epochs, into);
         }
+        0
     }
 
     fn take_raster_counters(&mut self) -> Option<RasterCounters> {

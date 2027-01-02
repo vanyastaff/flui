@@ -1777,7 +1777,12 @@ impl UiRuntime {
         // The sink serves this presentation alone, so each set is filed with its own window.
         if presentation.times_frames() {
             let mut timings = Vec::new();
-            caught.contain(|| sink.take_frame_timings(&mut timings));
+            let dropped = caught
+                .contain(|| sink.take_frame_timings(&mut timings))
+                .unwrap_or(0);
+            if dropped > 0 {
+                presentation.tell_time_line(FrameFact::TimingsDropped(dropped));
+            }
             for timing in timings {
                 presentation.tell_time_line(FrameFact::Timed(timing));
             }

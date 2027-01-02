@@ -3470,13 +3470,24 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
 /// ```
 #[test]
 fn a_windows_sink_asks_its_slot_for_the_time_lines_of_its_frames() {
+    use flui_foundation::{FrameTiming, RasterStep, RasterSteps, StepSpan};
+
     let window = Arc::new(FakeWindow::new(1));
     let target = Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>;
-    let (shared, _slots, _wakes) = threaded_host_over(target, address(), None);
+    let (shared, slots, _wakes) = threaded_host_over(target, address(), None);
     let mut scene = TestScene::new(AT);
-    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    let (first, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
     assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let slot = shared
+        .try_read(|host| {
+            host.placed
+                .as_ref()
+                .and_then(|placed| placed.slots.get(&address()))
+                .map(|slot| slot.slot)
+        })
+        .flatten()
+        .expect("the window holds a slot");
     let told = || {
         shared
             .try_read(|host| {
@@ -3493,14 +3504,81 @@ fn a_windows_sink_asks_its_slot_for_the_time_lines_of_its_frames() {
     let mut frame = super::SlotFrame::new(shared.clone(), address(), SIZE);
     flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, true);
     assert!(told());
+
+    let step = FrameTiming::Steps(RasterSteps::new(
+        first,
+        vec![StepSpan::new(
+            RasterStep::Record,
+            web_time::Instant::now(),
+            std::time::Duration::from_micros(250),
+        )],
+    ));
+    slots.push_timing(slot, step.clone());
     scene.republish_child(AT, 3);
     let (_, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
     assert_eq!(settle_threaded(&shared, 1).len(), 1);
     let mut timings = Vec::new();
-    flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings);
-    // The scripted slots time no frame, so the executor kept nothing to hand back.
-    assert_eq!(timings.len(), 0);
+    let dropped = flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings);
+    assert_eq!(dropped, 0);
+    assert_eq!(timings, [step]);
+
+    // Overflow the 16-entry timing inbox across two settlements without draining in between.
+    let now = web_time::Instant::now();
+    for i in 0..10_u64 {
+        slots.push_timing(
+            slot,
+            FrameTiming::Steps(RasterSteps::new(
+                flui_foundation::FrameEpoch::from_raw(100 + i),
+                vec![StepSpan::new(
+                    RasterStep::Record,
+                    now,
+                    std::time::Duration::from_micros(10),
+                )],
+            )),
+        );
+    }
+    scene.republish_child(AT, 4);
+    assert_eq!(
+        submit_threaded(&shared, &mut scene).1,
+        SubmitVerdict::Queued
+    );
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    for i in 10..20_u64 {
+        slots.push_timing(
+            slot,
+            FrameTiming::Steps(RasterSteps::new(
+                flui_foundation::FrameEpoch::from_raw(100 + i),
+                vec![StepSpan::new(
+                    RasterStep::Record,
+                    now,
+                    std::time::Duration::from_micros(10),
+                )],
+            )),
+        );
+    }
+    scene.republish_child(AT, 5);
+    assert_eq!(
+        submit_threaded(&shared, &mut scene).1,
+        SubmitVerdict::Queued
+    );
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+
+    timings.clear();
+    let dropped = flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings);
+    assert_eq!(dropped, 4, "20 timings into a 16-entry inbox drops 4");
+    assert_eq!(timings.len(), 16);
+    assert_eq!(
+        timings[0].epoch(),
+        flui_foundation::FrameEpoch::from_raw(104)
+    );
+
+    // A second drain with no new overflow reports 0 dropped.
+    timings.clear();
+    assert_eq!(
+        flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings),
+        0
+    );
 
     flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, false);
     assert!(!told());

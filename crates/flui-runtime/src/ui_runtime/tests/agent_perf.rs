@@ -1061,3 +1061,86 @@ fn a_report_counts_what_a_view_skipped() {
         assert_eq!(counted, [(3, 1)], "{:#?}", report.views);
     }
 }
+
+/// Out-of-frame `time_line_sink` drains ready frame timings and engine-inbox overflow drops on
+/// `perf.read { journal: frames }` without waiting for another submit, keeps timing enabled while
+/// another lease still holds a timeline span, and disables it immediately when the last span stops.
+#[test]
+fn time_line_sink_drains_tail_frames_reports_overflow_and_disables_on_last_stop() {
+    use std::cell::RefCell;
+
+    use flui_foundation::{FrameTiming, RasterStep, RasterSteps, StepSpan};
+
+    let (mut ui_runtime, window, mut sink) = shown();
+    let keep_log: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let pending: Rc<RefCell<(Vec<FrameTiming>, u64)>> = Rc::default();
+    {
+        let keep_log = Rc::clone(&keep_log);
+        let pending = Rc::clone(&pending);
+        ui_runtime.time_line_sink = Some(Rc::new(move |_, keep, into| {
+            keep_log.borrow_mut().push(keep);
+            let mut state = pending.borrow_mut();
+            into.append(&mut state.0);
+            std::mem::take(&mut state.1)
+        }));
+    }
+
+    let first = answer(
+        &ui_runtime,
+        window.lease(ClientRole::Driver).expect("driver lease"),
+    )
+    .expect("admitted");
+    let second = answer(
+        &ui_runtime,
+        window.lease(ClientRole::Observer).expect("observer lease"),
+    )
+    .expect("admitted");
+
+    let mut params = PerfStartParams::new(first.window());
+    params.timeline = Some(true);
+    start_with(&ui_runtime, &first, params).expect("first timeline span starts");
+    assert_eq!(*keep_log.borrow(), [true]);
+    start_with(&ui_runtime, &second, params).expect("second timeline span joins");
+    assert_eq!(*keep_log.borrow(), [true, true]);
+
+    presented_frame(&ui_runtime, &mut sink);
+    let epoch = *sink.epochs.last().expect("submitted epoch");
+
+    // Stage a tail timing + 3 dropped engine timings AFTER the last submit, with no further frame.
+    pending
+        .borrow_mut()
+        .0
+        .push(FrameTiming::Steps(RasterSteps::new(
+            epoch,
+            vec![StepSpan::new(
+                RasterStep::Record,
+                web_time::Instant::now(),
+                Duration::from_micros(420),
+            )],
+        )));
+    pending.borrow_mut().1 = 3;
+
+    let read_call = first
+        .call::<method::PerfRead>(TimelineParams::new(first.window(), TimelineJournal::Frames))
+        .expect("the inbox has room");
+    let timeline = answer(&ui_runtime, read_call).expect("frames journal reads");
+    assert_eq!(
+        timeline.dropped, 3,
+        "engine-inbox overflow is reported in Timeline::dropped"
+    );
+    assert!(
+        timeline.frames.iter().any(|fact| fact.kind
+            == flui_protocol::timeline::FrameFactKind::Steps
+            && fact.epoch == epoch.get()),
+        "tail frame steps arrived on perf.read without waiting for another submit: {:#?}",
+        timeline.frames
+    );
+
+    // Stopping one span while the second still holds the timeline keeps timing enabled (`true`).
+    let _ = stop(&ui_runtime, &first).expect("first span stops");
+    assert_eq!(keep_log.borrow().last().copied(), Some(true));
+
+    // Stopping the last timeline span immediately tells the host `keep = false`.
+    let _ = stop(&ui_runtime, &second).expect("second span stops");
+    assert_eq!(keep_log.borrow().last().copied(), Some(false));
+}

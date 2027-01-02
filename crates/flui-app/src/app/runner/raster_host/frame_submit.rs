@@ -539,17 +539,20 @@ impl RasterHost {
     }
 
     /// Move the time lines the executor holds of the frames of `address`'s slot into `into`
-    /// (ADR-0603 §3); a window with no slot has none.
-    pub(super) fn drain_timings(
+    /// and return how many sets the slot's inbox dropped before this drain (ADR-0603 §3); a
+    /// window with no slot has none.
+    pub(crate) fn drain_timings(
         &self,
         address: PresentationAddress,
         into: &mut Vec<flui_foundation::FrameTiming>,
-    ) {
+    ) -> u64 {
         let Some(placed) = self.placed.as_ref() else {
-            return;
+            return 0;
         };
         if let Some(slot) = placed.slots.get(&address) {
-            let _drained = placed.sender.drain_timings(slot.slot, into);
+            placed.sender.drain_timings_with_dropped(slot.slot, into).1
+        } else {
+            0
         }
     }
 

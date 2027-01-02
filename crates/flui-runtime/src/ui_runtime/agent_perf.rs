@@ -475,6 +475,26 @@ impl UiRuntime {
         self.track_ticks.as_ref().and_then(|ticks| ticks(address))
     }
 
+    /// Tell the host's raster slot whether `presentation` is keeping frame timings (`keep`)
+    /// and drain any ready sets into its time line right now, without waiting for another submit.
+    fn sync_time_line(&self, presentation: &PresentationState, keep: bool) {
+        let Some(sync) = self.time_line_sink.as_ref() else {
+            return;
+        };
+        let address = PresentationAddress {
+            ui_runtime_id: self.id(),
+            presentation_id: presentation.id(),
+        };
+        let mut timings = Vec::new();
+        let dropped = sync(address, keep, &mut timings);
+        if dropped > 0 {
+            presentation.tell_time_line(FrameFact::TimingsDropped(dropped));
+        }
+        for timing in timings {
+            presentation.tell_time_line(FrameFact::Timed(timing));
+        }
+    }
+
     /// A frame has passed: the span of every lease of every window takes the frames presented
     /// since its last pull.
     pub(super) fn sample_agent_perf(&self) {
@@ -515,6 +535,9 @@ impl Serve for method::PerfStart {
             span.ticks = ticks.unwrap_or_default();
             Ok(span)
         });
+        if started.is_ok() && params.timeline == Some(true) {
+            ctx.runtime.sync_time_line(ctx.state, true);
+        }
         Answer::Now(started.map(|()| Empty::default()))
     }
 }
@@ -534,6 +557,12 @@ impl Serve for method::PerfStop {
         span.pull(ctx.state);
         let mut report = span.report(ctx.state.pace.interval());
         report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
+        let had_time_line = span.time_line.is_some();
+        drop(span);
+        if had_time_line {
+            ctx.runtime
+                .sync_time_line(ctx.state, ctx.state.times_frames());
+        }
         Answer::Now(Ok(report))
     }
 }
@@ -547,6 +576,11 @@ impl Serve for method::PerfRead {
         ctx: &mut ServeContext<'_, Timeline, hold::Span>,
         params: TimelineParams,
     ) -> Answer<Timeline> {
+        if params.journal == flui_protocol::timeline::TimelineJournal::Frames
+            && ctx.held.time_line().is_ok()
+        {
+            ctx.runtime.sync_time_line(ctx.state, true);
+        }
         Answer::Now(
             ctx.held
                 .time_line()

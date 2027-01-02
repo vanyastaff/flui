@@ -240,6 +240,7 @@ struct Script {
     /// GPU times each slot hands out, oldest first; `None` panics when
     /// taken.
     gpu_times: VecDeque<(SlotId, Option<crate::executor::GpuFrameTime>)>,
+    timings: VecDeque<(SlotId, flui_foundation::FrameTiming)>,
     /// Whether device requests wait for [`ScriptedSlots::answer_device_request`].
     hold_device_requests: bool,
     /// The device requests still asking, oldest first, with their wakes.
@@ -609,6 +610,11 @@ impl ScriptedSlots {
             .lock()
             .gpu_times
             .push_back((slot, Some(crate::executor::GpuFrameTime::new(epoch, gpu))));
+    }
+
+    /// Hand out `timing` as a frame time-line set for `slot` (ADR-0603 §3).
+    pub fn push_timing(&self, slot: SlotId, timing: flui_foundation::FrameTiming) {
+        self.script.lock().timings.push_back((slot, timing));
     }
 
     /// Report `counters` as the raster counters of every frame presented
@@ -1436,6 +1442,17 @@ impl RasterBackend for ScriptedSlots {
         let (_, time) = script.gpu_times.remove(at)?;
         drop(script);
         Some(time.unwrap_or_else(|| panic!("scripted GPU time panic")))
+    }
+
+    fn take_timing(&mut self, slot: SlotId) -> Option<flui_foundation::FrameTiming> {
+        let mut script = self.script.lock();
+        let at = script
+            .timings
+            .iter()
+            .position(|(timed, _)| *timed == slot)?;
+        let (_, timing) = script.timings.remove(at)?;
+        drop(script);
+        Some(timing)
     }
 
     fn take_last_counters(
