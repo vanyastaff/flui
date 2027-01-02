@@ -337,6 +337,18 @@ mod private {
             }
         }
 
+        pub fn take_room(&mut self, emptied: &mut Self) {
+            if self.nested_rrects.len() < emptied.nested_rrects.len() {
+                std::mem::swap(&mut self.nested_rrects, &mut emptied.nested_rrects);
+            }
+            if self.border_bands.len() < emptied.border_bands.len() {
+                std::mem::swap(&mut self.border_bands, &mut emptied.border_bands);
+            }
+            if self.image_regions.len() < emptied.image_regions.len() {
+                std::mem::swap(&mut self.image_regions, &mut emptied.image_regions);
+            }
+        }
+
         pub fn absorb(&mut self, mut other: Self) {
             self.nested_rrects.append(&mut other.nested_rrects);
             self.border_bands.append(&mut other.border_bands);

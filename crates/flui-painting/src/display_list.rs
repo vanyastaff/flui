@@ -303,11 +303,10 @@ impl DisplayList {
         if self.payloads.capacity() < emptied.payloads.capacity() {
             std::mem::swap(&mut self.payloads, &mut emptied.payloads);
         }
-        if let Some(theirs) = emptied.spare_cold.take() {
-            match &mut self.spare_cold {
-                Some(mine) => mine.absorb(*theirs),
-                slot @ None => *slot = Some(theirs),
-            }
+        match (&mut self.spare_cold, &mut emptied.spare_cold) {
+            (Some(mine), Some(theirs)) => mine.take_room(theirs),
+            (slot @ None, theirs @ Some(_)) => std::mem::swap(slot, theirs),
+            _ => {}
         }
     }
 
@@ -712,6 +711,9 @@ impl DisplayList {
     /// it has the room, and is otherwise made for exactly what it holds. `recording` keeps its own, so a
     /// recording grows no buffer for a run no longer than the last ones.
     pub fn refill(&mut self, recording: &mut Self) {
+        if self.spare_cold.is_none() {
+            self.spare_cold = recording.spare_cold.take();
+        }
         self.clear();
         self.refused = std::mem::take(&mut recording.refused);
         self.bounds = recording.bounds.take();
@@ -761,6 +763,7 @@ impl DisplayList {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
+            std::mem::swap(&mut self.spare_cold, &mut other.spare_cold);
             (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
             self.of_screen_width = of_screen_width;
         } else if !other.commands.is_empty() {

@@ -128,8 +128,9 @@ fn shared_paragraph<'a>(a: &'a DrawOp, b: &'a DrawOp) -> Option<&'a ShapedParagr
     Arc::ptr_eq(ours, theirs).then_some(&**ours)
 }
 
-/// The fragment program both ops draw when both reference the exact same [`FragmentProgram`]
-/// registration, so [`DisplayList::draws_as`] compares only uniforms and image slots without
+/// The fragment program both ops draw when both reference the exact same
+/// [`FragmentProgram`](crate::paint::FragmentProgram) registration, so
+/// [`DisplayList::draws_as`] compares only uniforms and image slots without
 /// copying multi-kilobyte WGSL source text into [`CommandValues`].
 fn shared_fragment_program(a: &DrawOp, b: &DrawOp) -> Option<std::num::NonZeroU64> {
     fn drawn(op: &DrawOp) -> Option<&crate::paint::FragmentProgram> {
