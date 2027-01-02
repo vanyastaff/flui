@@ -428,16 +428,15 @@ pub(super) fn build_lending_ui_runtime(
     host = host.with_close_vetoes(&close_vetoes());
     let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
     let time_line_host = raster_host.clone();
-    host = host
-        .with_track_ticks(move |address| raster_host.track_ticks(address))
-        .with_time_line_sink(move |address, keep, into| {
-            time_line_host
-                .try_with(|host| {
-                    host.follow_time_line(address, keep);
-                    host.drain_timings(address, into)
-                })
-                .unwrap_or(0)
-        });
+    host = host.with_track_ticks(move |address| raster_host.track_ticks(address));
+    host = host.with_time_line_sink(move |address, keep, into| {
+        time_line_host
+            .try_with(|host| {
+                host.follow_time_line(address, keep);
+                host.drain_timings(address, into)
+            })
+            .unwrap_or(0)
+    });
     // The loop's rule for the in-flight floors it owes, which its wake reads
     // (`AppRuntime::next_wake`): the runtime's half of what keeps the
     // application from being idle reads the same one.
