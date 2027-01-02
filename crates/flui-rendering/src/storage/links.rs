@@ -127,13 +127,6 @@ impl NodeLinks {
         }
     }
 
-    /// Removes all children.
-    #[inline]
-    pub(crate) fn clear_children(&mut self) {
-        self.child_edits = self.child_edits.wrapping_add(1);
-        self.children.clear();
-    }
-
     /// Takes the child list out, leaving it empty, for an edit that reads
     /// the tree while it rewrites the list; [`Self::restore_children`] puts
     /// it back.
@@ -200,8 +193,6 @@ mod tests {
         edited(&links);
         let taken = links.take_children();
         links.restore_children(taken);
-        edited(&links);
-        links.clear_children();
         edited(&links);
 
         let before = links.child_edits();

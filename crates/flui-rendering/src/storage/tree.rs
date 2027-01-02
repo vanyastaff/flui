@@ -61,6 +61,10 @@ pub struct RenderTree {
     /// slab: see [`ChildTransforms`].
     child_transforms: ChildTransforms,
 
+    /// Reusable membership scratch for `set_children` when a parent has more
+    /// than `INLINE_SET_CHILDREN_SCAN` children.
+    listed_scratch: rustc_hash::FxHashSet<RenderId>,
+
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -149,6 +153,7 @@ impl RenderTree {
             nodes: NodeSlab::on(ledger),
             input_region_sources: SlotSet::new(),
             child_transforms: ChildTransforms::default(),
+            listed_scratch: rustc_hash::FxHashSet::default(),
             revision: 0,
         }
     }
@@ -421,6 +426,9 @@ impl RenderTree {
         parent_id: RenderId,
         children: &[RenderId],
     ) -> ChildrenUpdate {
+        const INLINE_SCAN_LIMIT: usize = 16;
+        const KEPT_SCRATCH_CAP: usize = 256;
+
         let mut update = ChildrenUpdate::default();
         let Some(parent) = self.get(parent_id) else {
             return update;
@@ -430,16 +438,37 @@ impl RenderTree {
         }
         update.changed = true;
         let parent_depth = parent.depth();
-        let current = parent.children().to_vec();
-        let listed: rustc_hash::FxHashSet<RenderId> = children.iter().copied().collect();
-        debug_assert_eq!(
-            listed.len(),
-            children.len(),
-            "set_children: {parent_id:?}'s new child list repeats an id"
-        );
+        let use_scratch = children.len() > INLINE_SCAN_LIMIT;
+        if use_scratch {
+            self.listed_scratch.clear();
+            self.listed_scratch.reserve(children.len());
+            for &id in children {
+                let fresh = self.listed_scratch.insert(id);
+                debug_assert!(
+                    fresh,
+                    "set_children: {parent_id:?}'s new child list repeats an id"
+                );
+            }
+        } else {
+            debug_assert!(
+                (1..children.len()).all(|i| !children[..i].contains(&children[i])),
+                "set_children: {parent_id:?}'s new child list repeats an id"
+            );
+        }
 
-        for child_id in current {
-            if listed.contains(&child_id) {
+        let mut current = self
+            .get_mut(parent_id)
+            .expect("BUG: the parent resolved above")
+            .links_mut()
+            .take_children();
+
+        for &child_id in &current {
+            let stays = if use_scratch {
+                self.listed_scratch.contains(&child_id)
+            } else {
+                children.contains(&child_id)
+            };
+            if stays {
                 continue;
             }
             if self.parent(child_id) == Some(parent_id) {
@@ -448,13 +477,22 @@ impl RenderTree {
                 update.membership_changed = true;
             }
         }
+        if use_scratch {
+            self.listed_scratch.clear();
+            if self.listed_scratch.capacity() > KEPT_SCRATCH_CAP
+                && children.len() <= INLINE_SCAN_LIMIT * 4
+            {
+                self.listed_scratch.shrink_to(INLINE_SCAN_LIMIT * 4);
+            }
+        }
 
-        let mut list = Vec::with_capacity(children.len());
+        current.clear();
+        current.reserve(children.len());
         for &child_id in children {
             if !self.contains(child_id) {
                 continue;
             }
-            list.push(child_id);
+            current.push(child_id);
             let donor = self.parent(child_id);
             if donor == Some(parent_id) {
                 continue;
@@ -475,14 +513,10 @@ impl RenderTree {
             update.membership_changed = true;
         }
 
-        let links = self
-            .get_mut(parent_id)
+        self.get_mut(parent_id)
             .expect("BUG: the parent resolved above and no node was removed since")
-            .links_mut();
-        links.clear_children();
-        for child_id in list {
-            links.add_child(child_id);
-        }
+            .links_mut()
+            .restore_children(current);
         update
     }
 

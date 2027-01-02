@@ -1883,15 +1883,21 @@ impl SemanticsConfiguration {
         names_another || joining.native_view().is_some() || joining.disables_actions_of(self)
     }
 
-    /// Whether this configuration says it is disabled while `other` offers a
-    /// user action, one that a disabled node refuses.
-    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+    /// Whether this configuration offers a user action that a disabled node refuses.
+    #[inline]
+    pub(crate) fn has_disabling_user_actions(&self) -> bool {
         const STAY_AVAILABLE: u64 = SemanticsAction::Focus.value()
             | SemanticsAction::Blur.value()
             | SemanticsAction::ScrollIntoView.value()
             | SemanticsAction::ShowTooltip.value()
             | SemanticsAction::HideTooltip.value();
-        self.is_enabled() == Some(false) && other.actions_as_bits() & !STAY_AVAILABLE != 0
+        self.actions_as_bits() & !STAY_AVAILABLE != 0
+    }
+
+    /// Whether this configuration says it is disabled while `other` offers a
+    /// user action, one that a disabled node refuses.
+    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+        self.is_enabled() == Some(false) && other.has_disabling_user_actions()
     }
 
     /// Returns whether this configuration, absorbed by the configuration
@@ -1912,25 +1918,23 @@ impl SemanticsConfiguration {
 
     /// Whether this configuration's role is content that names a control
     /// it is beneath. A route scope never is.
-    fn has_naming_role(&self) -> bool {
+    #[inline]
+    pub(crate) fn has_naming_role(&self) -> bool {
         is_naming_role(self.attributes.role) && !self.scopes_route()
     }
 
-    /// The rules the predicates share, which are symmetric; `roles_fold` says that the two
-    /// roles, when both are explicit, form one node all the same.
-    fn shares_a_node_with(&self, other: &SemanticsConfiguration, roles_fold: bool) -> bool {
-        if !self.has_been_annotated || !other.has_been_annotated {
-            return true;
-        }
-        // Two handlers for one action cannot share a node; custom actions each
-        // carry their own handler, so any number of them can.
-        let shared = self.actions_as_bits() & other.actions_as_bits();
-        if shared & !SemanticsAction::CustomAction.value() != 0
-            || self.has_explicit_role() && other.has_explicit_role() && !roles_fold
-        {
-            return false;
-        }
+    /// Whether any semantic property or action has been annotated on this configuration.
+    #[inline]
+    pub(crate) const fn is_annotated(&self) -> bool {
+        self.has_been_annotated
+    }
 
+    /// Bitmask of every symmetric single-owner predicate checked by
+    /// [`Self::shares_a_node_with`] (excluding explicit-role folding):
+    /// low 64 bits hold non-custom action bits; high 64 bits pack the 18
+    /// [`States`] bits, 8 [`Collection`](crate::collection::Collection) bits,
+    /// and 7 exclusive singleton flags.
+    pub(crate) fn share_conflict_bits(&self) -> u128 {
         // Exhaustive: a new attribute does not compile until it decides here.
         let SemanticsAttributes {
             states,
@@ -1973,36 +1977,36 @@ impl SemanticsConfiguration {
             anchors: _,
             relations: _,
         } = self.attributes.rare();
-        let theirs = &other.attributes;
-        let their_rare = theirs.rare();
-        let both = |a: bool, b: bool| a && b;
-        let non_empty = |value: &Option<SmolStr>| value.as_ref().is_some_and(|v| !v.is_empty());
-        !(states.conflicts(&theirs.states)
-            // A scroll group is one scrollable's metrics: two of them never combine.
-            || both(self.declares_scroll_group(), other.declares_scroll_group())
-            // A collection group is one entry's place in one set.
-            || collection.conflicts(&theirs.collection)
-            // A live group is one region's setting and atomicity.
-            || both(
-                live.is_some() || live_atomic.is_some(),
-                theirs.live.is_some() || theirs.live_atomic.is_some(),
-            )
-            || both(non_empty(value), non_empty(&theirs.value))
-            || both(numeric_range.is_some(), theirs.numeric_range.is_some())
-            // Runs describe one field's layout.
-            || both(text.is_some(), theirs.text.is_some())
-            // Hosted runs are one region's share of one text.
-            || both(hosted_runs.is_some(), their_rare.hosted_runs.is_some())
-            // A selection is one document's.
-            || both(
-                document_selection.is_some(),
-                their_rare.document_selection.is_some(),
-            ))
+        let action_bits = self.actions_as_bits() & !SemanticsAction::CustomAction.value();
+        let non_empty_value = value.as_ref().is_some_and(|v| !v.is_empty());
+        let group_bits = u64::from(states.declared_bits())
+            | (u64::from(collection.declared_bits()) << 18)
+            | (u64::from(self.declares_scroll_group()) << 26)
+            | (u64::from(live.is_some() || live_atomic.is_some()) << 27)
+            | (u64::from(non_empty_value) << 28)
+            | (u64::from(numeric_range.is_some()) << 29)
+            | (u64::from(text.is_some()) << 30)
+            | (u64::from(hosted_runs.is_some()) << 31)
+            | (u64::from(document_selection.is_some()) << 32);
+        u128::from(action_bits) | (u128::from(group_bits) << 64)
+    }
+
+    /// The rules the predicates share, which are symmetric; `roles_fold` says that the two
+    /// roles, when both are explicit, form one node all the same.
+    fn shares_a_node_with(&self, other: &SemanticsConfiguration, roles_fold: bool) -> bool {
+        if !self.has_been_annotated || !other.has_been_annotated {
+            return true;
+        }
+        if self.has_explicit_role() && other.has_explicit_role() && !roles_fold {
+            return false;
+        }
+        (self.share_conflict_bits() & other.share_conflict_bits()) == 0
     }
 
     /// A role, or the route scope a page declares, which a second one
     /// cannot share a node with.
-    fn has_explicit_role(&self) -> bool {
+    #[inline]
+    pub(crate) fn has_explicit_role(&self) -> bool {
         self.attributes.role != SemanticsRole::None || self.scopes_route()
     }
 

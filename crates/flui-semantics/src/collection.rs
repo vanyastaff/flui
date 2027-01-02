@@ -378,33 +378,29 @@ impl Collection {
         self.update_table(|t| t.multiselectable = multiselectable);
     }
 
-    /// Whether two groups describe two places that cannot be one node's:
-    /// both declare the same one. Agreeing is not enough, a size included: two
-    /// lists of three rows each are two sets, whose positions each restart at
-    /// zero, and one container could not say so. Slivers composed into one
-    /// set by a caller keep their own containers, each with the whole set's
-    /// size and the positions it continues from.
-    pub(crate) fn conflicts(&self, other: &Self) -> bool {
-        let both = |a: bool, b: bool| a && b;
-        if both(
-            self.position_in_set().is_some(),
-            other.position_in_set().is_some(),
-        ) || both(self.set_size().is_some(), other.set_size().is_some())
-        {
-            return true;
+    /// One bit per collection place attribute declared (`8` bits total).
+    #[inline]
+    #[must_use]
+    pub(crate) fn declared_bits(&self) -> u32 {
+        let mut bits = u32::from(self.position_in_set().is_some())
+            | (u32::from(self.set_size().is_some()) << 1);
+        if let Some(table) = self.table.as_deref() {
+            let TablePlace {
+                level,
+                table,
+                cell,
+                row,
+                sort,
+                multiselectable,
+            } = *table;
+            bits |= (u32::from(level.is_some()) << 2)
+                | (u32::from(table.is_some()) << 3)
+                | (u32::from(cell.is_some()) << 4)
+                | (u32::from(row.is_some()) << 5)
+                | (u32::from(sort.is_some()) << 6)
+                | (u32::from(multiselectable.is_some()) << 7);
         }
-        let (Some(mine), Some(theirs)) = (self.table.as_deref(), other.table.as_deref()) else {
-            return false;
-        };
-        both(mine.level.is_some(), theirs.level.is_some())
-            || both(mine.table.is_some(), theirs.table.is_some())
-            || both(mine.cell.is_some(), theirs.cell.is_some())
-            || both(mine.row.is_some(), theirs.row.is_some())
-            || both(mine.sort.is_some(), theirs.sort.is_some())
-            || both(
-                mine.multiselectable.is_some(),
-                theirs.multiselectable.is_some(),
-            )
+        bits
     }
 
     /// Fills what this group leaves undeclared from `other`; a declared field
