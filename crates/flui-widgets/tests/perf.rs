@@ -80,6 +80,8 @@ mod gradient_text;
 mod long_field;
 #[path = "perf/setting_readers.rs"]
 mod setting_readers;
+#[path = "perf/time_line.rs"]
+mod time_line;
 
 #[path = "perf/wheel_scroll.rs"]
 mod wheel_scroll;
