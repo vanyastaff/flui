@@ -101,6 +101,10 @@ enum Kind {
     Stack {
         pinned: bool,
     },
+    /// A column whose children are three places of a tuple: a list, an optional child, a list.
+    Parted {
+        at: u8,
+    },
     Wrap {
         gap: u8,
     },
@@ -135,10 +139,11 @@ impl Kind {
                 11 => Self::Directed { rtl: flag },
                 _ => Self::Adaptive { above: step },
             },
-            Children::Any => match rng.below(4) {
+            Children::Any => match rng.below(5) {
                 0 => Self::Row { gap: step },
                 1 => Self::Column { gap: step },
                 2 => Self::Stack { pinned: flag },
+                3 => Self::Parted { at: step },
                 _ => Self::Wrap { gap: step },
             },
         }
@@ -147,9 +152,11 @@ impl Kind {
     const fn takes(&self) -> Children {
         match self {
             Self::Block { .. } | Self::Words { .. } => Children::None,
-            Self::Row { .. } | Self::Column { .. } | Self::Stack { .. } | Self::Wrap { .. } => {
-                Children::Any
-            }
+            Self::Row { .. }
+            | Self::Column { .. }
+            | Self::Stack { .. }
+            | Self::Parted { .. }
+            | Self::Wrap { .. } => Children::Any,
             _ => Children::One,
         }
     }
@@ -177,6 +184,11 @@ impl Kind {
                         .collect::<Vec<_>>(),
                 )
                 .boxed(),
+                Self::Parted { at } => {
+                    let mut rest = children.split_off(usize::from(at).min(children.len()));
+                    let middle = (!rest.is_empty()).then(|| rest.remove(0));
+                    Column::new((children, middle, rest)).boxed()
+                }
                 Self::Wrap { gap } => Wrap::new(children).spacing(px(gap)).boxed(),
                 _ => unreachable!("BUG: every kind of many children is above"),
             };

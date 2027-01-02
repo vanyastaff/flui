@@ -2,6 +2,8 @@
 //!
 //! Provides an ergonomic wrapper for Views with a single optional child.
 
+use std::rc::Rc;
+
 use crate::view::{BoxedView, View};
 
 /// A wrapper for a single optional child View.
@@ -31,7 +33,8 @@ use crate::view::{BoxedView, View};
 /// ```
 #[derive(Default, Clone)]
 pub struct Child {
-    inner: Option<BoxedView>,
+    /// Without the place a [`BoxedView`] has among siblings: an only child has none.
+    inner: Option<Rc<dyn View>>,
 }
 
 impl Child {
@@ -43,14 +46,14 @@ impl Child {
     /// Create a Child with the given View.
     pub fn some(view: impl View) -> Self {
         Self {
-            inner: Some(BoxedView::new(view)),
+            inner: Some(only_child(view)),
         }
     }
 
     /// Create a Child from an optional View.
     pub fn from_option(view: Option<impl View>) -> Self {
         Self {
-            inner: view.map(BoxedView::new),
+            inner: view.map(only_child),
         }
     }
 
@@ -64,24 +67,26 @@ impl Child {
         self.inner.is_none()
     }
 
-    /// The child view if present, shared as the `BoxedView` this holds.
-    pub fn as_ref(&self) -> Option<&BoxedView> {
-        self.inner.as_ref()
+    /// The child view if present, sharing the allocation this holds.
+    pub fn get(&self) -> Option<BoxedView> {
+        self.inner.clone().map(BoxedView::unplaced)
     }
 
     /// Get the inner BoxedView if present.
     pub fn into_inner(self) -> Option<BoxedView> {
-        self.inner
+        self.inner.map(BoxedView::unplaced)
     }
 
     /// Take the child, leaving None in its place.
     pub fn take(&mut self) -> Option<BoxedView> {
-        self.inner.take()
+        self.inner.take().map(BoxedView::unplaced)
     }
 
     /// Replace the child with a new one, returning the old.
     pub fn replace(&mut self, view: impl View) -> Option<BoxedView> {
-        self.inner.replace(BoxedView::new(view))
+        self.inner
+            .replace(only_child(view))
+            .map(BoxedView::unplaced)
     }
 }
 
@@ -102,5 +107,33 @@ impl<V: View> From<V> for Child {
 impl<V: View> From<Option<V>> for Child {
     fn from(view: Option<V>) -> Self {
         Child::from_option(view)
+    }
+}
+
+/// `view` erased, without the place it had among the children of another parent: it has no sibling
+/// here to be told from.
+fn only_child(view: impl View) -> Rc<dyn View> {
+    BoxedView::new(view).into_shared()
+}
+
+const _: () = assert!(size_of::<Child>() == size_of::<Rc<dyn View>>());
+
+/// The only child of a render view, in either form a view stores one in. It is handed on without
+/// a place: it has no sibling to be told from.
+pub trait OnlyChild {
+    /// The child, if there is one.
+    fn only_child(&self) -> Option<BoxedView>;
+}
+
+impl OnlyChild for Child {
+    fn only_child(&self) -> Option<BoxedView> {
+        self.get()
+    }
+}
+
+impl OnlyChild for Option<BoxedView> {
+    fn only_child(&self) -> Option<BoxedView> {
+        self.clone()
+            .map(|child| BoxedView::unplaced(child.into_shared()))
     }
 }

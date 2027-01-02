@@ -116,6 +116,8 @@ impl ListView {
     /// of time; use [`ListView::builder`] for large or dynamically-generated
     /// lists.
     ///
+    /// A row that keeps state has a key: rows without one are told by their index.
+    ///
     /// # Panics
     ///
     /// Panics if `item_extent` is not finite and positive.

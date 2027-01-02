@@ -27,8 +27,12 @@
 //! `Column::new((a, b, c))`, `Row::new([a, b])`, `Stack::new(children)`
 //! with a `Vec`. A one-child tuple keeps its comma: `(a,)`.
 
+mod part;
 mod tuple_impls;
 mod vec_impls;
+
+pub use part::TuplePart;
+pub(crate) use part::TuplePlace;
 
 use crate::view::BoxedView;
 
@@ -36,8 +40,8 @@ use crate::view::BoxedView;
 ///
 /// Implemented for:
 ///
-/// - Tuples of arities `0..=16` whose elements all implement
-///   [`View`](crate::View) — see the crate's `seq::tuple_impls` module. The
+/// - Tuples of arities `0..=16` whose places each hold a [`TuplePart`]: a
+///   [`View`](crate::View), or an `Option`, a `Vec` or an array of them. The
 ///   tuple path keeps each position's concrete type to the
 ///   element boundary.
 /// - `Vec<V: View>` (homogeneous dynamic case) — see the crate's
@@ -59,8 +63,8 @@ use crate::view::BoxedView;
 /// directly); no `dyn ViewSeq` use exists or is needed.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a list of children",
-    label = "children are a tuple of up to 16 views, an array or a `Vec`",
-    note = "write `(a, b, c)`, `(a,)` for one child, `[a, b]` for one type, or `vec![a.boxed(), ..]` past 16 children"
+    label = "children are a tuple of up to 16 places, an array or a `Vec`",
+    note = "write `(a, b, c)`, `(a,)` for one child, `[a, b]` for one type, `(a, show.then(|| b))` for a child that comes and goes, or `vec![a.boxed(), ..]` past 16 children"
 )]
 pub trait ViewSeq {
     /// Number of children in this sequence.

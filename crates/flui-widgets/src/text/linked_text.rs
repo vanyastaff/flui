@@ -51,8 +51,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::StatelessView;
 use flui_view::{
     BuildContext, EventContext, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
-    RenderObjectContext, RenderObjectContextError, StatefulView, View, ViewExt, ViewState,
-    WriterSource,
+    RenderObjectContext, RenderObjectContextError, StatefulView, View, ViewState, WriterSource,
 };
 
 use super::text::{ReachedLinks, Text};
@@ -512,21 +511,20 @@ impl ViewState<LinkedText> for LinkedTextState {
         // The text, and beside it one zero-size focus stop per link, keyed
         // by the link: a stop stays with its link, and the text with its
         // element, when links before them come and go.
-        let mut children = Vec::with_capacity(self.slots.len() + 1);
-        children.push(text.boxed());
-        children.extend(self.slots.iter().map(|slot| {
-            LinkFocusStop {
+        let stops: Vec<_> = self
+            .slots
+            .iter()
+            .map(|slot| LinkFocusStop {
                 key: ValueKey::new(slot.key.0),
                 live: Rc::clone(&self.live),
                 link: slot.identity.link.clone(),
                 node: Rc::clone(&slot.node),
                 measured: Rc::clone(&slot.measured),
                 shown: slot.shown.get(),
-            }
-            .boxed()
-        }));
+            })
+            .collect();
         let open = |key| SingleActivator::named(key).allow_repeats(false);
-        Shortcuts::new(Stack::new(children).fit(StackFit::Passthrough))
+        Shortcuts::new(Stack::new((text, stops)).fit(StackFit::Passthrough))
             .shortcut(open(NamedKey::Enter), ActivateLinkIntent)
             .shortcut(open(NamedKey::Select), ActivateLinkIntent)
     }

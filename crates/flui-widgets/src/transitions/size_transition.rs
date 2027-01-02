@@ -149,8 +149,8 @@ impl ConfiguredView for SizeFactorView {
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        if let Some(child) = self.0.child.as_ref() {
-            visitor(child);
+        if let Some(child) = self.0.child.get() {
+            visitor(&child);
         }
     }
 }

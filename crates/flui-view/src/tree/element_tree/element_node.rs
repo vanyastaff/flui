@@ -6,6 +6,7 @@ use flui_foundation::{ElementId, ViewKey};
 use smallvec::SmallVec;
 
 use crate::element::ElementKind;
+use crate::seq::TuplePlace;
 use crate::view::ElementBase;
 
 use super::InheritedScope;
@@ -32,9 +33,9 @@ pub struct ElementNode {
     /// Depth in the tree (root = 0). Private so every write goes through
     /// [`Self::set_depth`], which also stamps the element.
     ///
-    /// Narrower than the `usize` it is read as, so that `child_slots` fits
-    /// beside it.
-    depth: u32,
+    /// Its low bits are the place of the element in its parent's tuple of children
+    /// ([`Self::place`]), so that the node stays 72 bytes.
+    depth_and_place: u32,
     /// How many children the last build declared, which is more than
     /// [`Self::child_ids`] lists once one of them was released
     /// ([`Self::release_child`]). Read only while the list holds a child: an
@@ -94,7 +95,7 @@ impl ElementNode {
         let mut node = Self {
             kind: Some(kind),
             parent,
-            depth: 0,
+            depth_and_place: 0,
             child_slots: 0,
             slot: narrow_slot(slot),
             last_build: LastBuild::default(),
@@ -115,7 +116,11 @@ impl ElementNode {
     /// The only writer of the depth. A node is only `&`-borrowed while its
     /// element is extracted for a build, so a write never meets that hole.
     pub(crate) fn set_depth(&mut self, depth: usize) {
-        self.depth = u32::try_from(depth).expect("BUG: a tree is shallower than 2^32 levels");
+        let depth_bits = u32::try_from(depth)
+            .ok()
+            .filter(|depth| depth.leading_zeros() >= TuplePlace::BITS)
+            .expect("BUG: a tree is shallower than 2^27 levels");
+        self.depth_and_place = depth_bits << TuplePlace::BITS | self.place().to_bits();
         debug_assert!(
             self.kind.is_some(),
             "BUG: ElementNode::set_depth during the build_scope take/put window"
@@ -184,7 +189,19 @@ impl ElementNode {
 
     /// Get the depth in the tree.
     pub fn depth(&self) -> usize {
-        self.depth as usize
+        (self.depth_and_place >> TuplePlace::BITS) as usize
+    }
+
+    /// Where this element stands in its parent's tuple of children, by which a keyless child is
+    /// told from its siblings.
+    pub(crate) fn place(&self) -> TuplePlace {
+        TuplePlace::from_bits(self.depth_and_place)
+    }
+
+    /// Records the place of the view this element was last given.
+    pub(crate) fn set_place(&mut self, place: TuplePlace) {
+        let depth_bits = self.depth_and_place >> TuplePlace::BITS << TuplePlace::BITS;
+        self.depth_and_place = depth_bits | place.to_bits();
     }
 
     /// Get the slot index.
@@ -317,7 +334,7 @@ impl std::fmt::Debug for ElementNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementNode")
             .field("parent", &self.parent)
-            .field("depth", &self.depth)
+            .field("depth", &self.depth())
             .field("slot", &self.slot)
             .field(
                 "lifecycle",

@@ -133,6 +133,7 @@ pub mod __runtime;
 /// only their expansions name it.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::child::OnlyChild;
     pub use flui_foundation::CreationSite;
 }
 // Lifecycle notifications
@@ -184,7 +185,7 @@ pub use reactive::{
     WriteTarget, Writer, WriterSource, callback, callback_ref, callback_with,
 };
 // Heterogeneous children
-pub use seq::ViewSeq;
+pub use seq::{TuplePart, ViewSeq};
 // The keyed reconciler's trace stream
 pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]

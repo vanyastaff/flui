@@ -10,7 +10,8 @@ The crate uses Rust-native storage and dispatch:
 - element storage is the closed `ElementKind` enum;
 - `ElementId` is a generational key (the 0-based slot plus a generation) and `ViewId` a 1-based `NonZeroUsize`;
 - widget-author code returns `impl IntoView`, not `Box<dyn View>`;
-- multi-child slots accept `ViewSeq` (`()` / tuples up to 16 / `Vec<V>` /
+- multi-child slots accept `ViewSeq` (`()` / tuples up to 16 places, each a view, an `Option`, a
+  `Vec` or an array / `Vec<V>` /
   `Vec<BoxedView>`);
 - variable-arity reconciliation uses the keyed linear algorithm and emits
   `ReconcileEvent`s for tests and diagnostics.
@@ -105,7 +106,8 @@ let children = (
 ```
 
 A one-child tuple keeps its comma, `(a,)`, and children of one type can be an array
-`[a, b]`. Tuple `ViewSeq` implementations are generated for arities `0..=16`. At 17+
+`[a, b]`. A place holds a view, or an `Option`, a `Vec` or an array of views: what comes and goes
+there leaves the state of its siblings alone. Tuple `ViewSeq` implementations are generated for arities `0..=16`. At 17+
 children, `ViewSeq`'s diagnostic points to the dynamic fallback:
 
 ```rust,ignore

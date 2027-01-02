@@ -6,6 +6,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use crate::element::ElementKind;
+use crate::seq::TuplePlace;
 
 use super::view::View;
 
@@ -120,7 +121,11 @@ pub(crate) fn shared_view_of<V: View + Clone>(view: &dyn View) -> Option<Rc<V>> 
 ///
 /// Boxing a `BoxedView` returns it unchanged, so a view keeps its identity
 /// however many wrappers pass it along.
-pub struct BoxedView(Rc<dyn View>);
+pub struct BoxedView {
+    view: Rc<dyn View>,
+    /// The place among its siblings, where a tuple of children gave it one.
+    place: TuplePlace,
+}
 
 impl BoxedView {
     /// Erase `view`. A `BoxedView` comes back as it is, keeping its identity.
@@ -132,33 +137,65 @@ impl BoxedView {
                 .take()
                 .expect("BUG: the slot was filled one statement above");
         }
-        Self(Rc::new(
+        Self::unplaced(Rc::new(
             slot.take()
                 .expect("BUG: the slot was filled one statement above"),
         ))
     }
 
+    /// The shared view itself, without its place.
+    pub(crate) fn into_shared(self) -> Rc<dyn View> {
+        self.view
+    }
+
+    /// `view` at no place of a tuple.
+    pub(crate) const fn unplaced(view: Rc<dyn View>) -> Self {
+        Self {
+            view,
+            place: TuplePlace::NONE,
+        }
+    }
+
+    /// This view standing at `place` of its parent's tuple of children.
+    pub(crate) fn at_place(mut self, place: TuplePlace) -> Self {
+        self.place = place;
+        self
+    }
+
+    /// The place in its parent's tuple of children.
+    pub(crate) fn place(&self) -> TuplePlace {
+        self.place
+    }
+
+    /// This view at the place of `child` among its siblings: what a parent that wraps each of its
+    /// children in a view of its own gives the wrapper, so that the child inside keeps its state
+    /// as it would unwrapped (ADR-0650).
+    #[must_use]
+    pub fn in_place_of(self, child: &Self) -> Self {
+        self.at_place(child.place)
+    }
+
     /// The erased view.
     #[must_use]
     pub fn as_view(&self) -> &dyn View {
-        &*self.0
+        &*self.view
     }
 
     /// The shared allocation that is this view's identity.
     pub(crate) fn shared(&self) -> &Rc<dyn View> {
-        &self.0
+        &self.view
     }
 
     /// The view in `shared`, which becomes this view's identity. A `BoxedView`
     /// in `shared` stays a layer of its own: the dispatch unwraps it.
     pub(crate) fn from_shared(shared: Rc<dyn View>) -> Self {
-        Self(shared)
+        Self::unplaced(shared)
     }
 
     /// Create the element of the view inside, which keeps this very shared
     /// allocation as its configuration.
     pub(crate) fn create_shared_element(&self) -> ElementKind {
-        Rc::clone(&self.0).create_element()
+        Rc::clone(&self.view).create_element()
     }
 }
 
@@ -172,20 +209,23 @@ impl From<Box<dyn View>> for BoxedView {
                 Err(_) => unreachable!("BUG: the view was just checked to be a BoxedView"),
             };
         }
-        Self(Rc::from(view))
+        Self::unplaced(Rc::from(view))
     }
 }
 
 impl Clone for BoxedView {
     fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
+        Self {
+            view: Rc::clone(&self.view),
+            place: self.place,
+        }
     }
 }
 
 impl std::fmt::Debug for BoxedView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("BoxedView")
-            .field(&format_args!("<{:?}>", self.0.view_type_id()))
+            .field(&format_args!("<{:?}>", self.view.view_type_id()))
             .finish()
     }
 }
@@ -195,31 +235,31 @@ impl View for BoxedView {
     /// allocation as its configuration: the first time its parent offers the
     /// same view again is known to be a no-op, and the element copies nothing.
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        Rc::clone(&self.0).create_element()
+        Rc::clone(&self.view).create_element()
     }
 
     /// Adopts as the view inside does, so the element of the view it boxes is adopted by it.
     #[cfg(any(flui_dev_reload, feature = "testing"))]
     fn adopt_element(&self, element: crate::element::ElementKind) -> crate::reload::Adoption {
-        self.0.adopt_element(element)
+        self.view.adopt_element(element)
     }
 
     /// The address of the code of the view inside.
     #[cfg(any(flui_dev_reload, feature = "testing"))]
     fn code_address(&self) -> crate::dev_reload::CodeAddress {
-        self.0.code_address()
+        self.view.code_address()
     }
 
     fn view_type_id(&self) -> std::any::TypeId {
-        self.0.view_type_id()
+        self.view.view_type_id()
     }
 
     fn can_update(&self, old: &dyn View) -> bool {
-        self.0.can_update(old)
+        self.view.can_update(old)
     }
 
     fn key(&self) -> Option<&dyn flui_foundation::ViewKey> {
-        self.0.key()
+        self.view.key()
     }
 }
 

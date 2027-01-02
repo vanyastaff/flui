@@ -291,6 +291,11 @@ impl fmt::Debug for ScopeRef<'_> {
 /// with `ctx: &dyn BuildContext` keeps its spelling. Read-only by
 /// construction: the one thing it yields is an opaque [`ScopeRef`], so it
 /// cannot hand out a writable graph, write, or create a slot.
+#[diagnostic::on_unimplemented(
+    message = "a signal is not read through `{Self}`",
+    label = "no build or computed value reads here, so nothing would hear of a change",
+    note = "in a callback, read the value without following it: `signal.peek(ctx, |value| value.clone())?`"
+)]
 pub trait ReadScope {
     /// The graph and sink for reads made through this context.
     fn scope(&self) -> ScopeRef<'_>;

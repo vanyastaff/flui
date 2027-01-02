@@ -630,8 +630,7 @@ impl StatelessView for AppBar {
 
         let leading = resolve_leading(self.leading.as_ref(), self.automatically_imply_leading, ctx);
 
-        let mut toolbar_children: Vec<BoxedView> = Vec::new();
-        if let Some(leading) = &leading {
+        let leading = leading.map(|leading| {
             // `leading` is wrapped in a `Center` (unconditionally — see the
             // module docs' leading-slot section) then a tight-width
             // `ConstrainedBox`, pinning the slot to a fixed 56px width
@@ -640,13 +639,9 @@ impl StatelessView for AppBar {
             // leading would otherwise collapse to in this `Row`.
             let leading_constraints =
                 BoxConstraints::new(LEADING_WIDTH, LEADING_WIDTH, 0.0, f64::INFINITY);
-            toolbar_children.push(
-                ConstrainedBox::new(leading_constraints)
-                    .child(Center::new().child(leading.clone()))
-                    .boxed(),
-            );
-        }
-        if let Some(title) = &self.title {
+            ConstrainedBox::new(leading_constraints).child(Center::new().child(leading))
+        });
+        let title = self.title.clone().map(|title| {
             // Always start-aligned, against the ambient `Directionality`'s start
             // edge — see [`AppBar`]'s docs' title-alignment note.
             // `title_style` is scoped to JUST this slot via its own
@@ -656,23 +651,20 @@ impl StatelessView for AppBar {
             // `leading`/`actions` too. See `ResolvedAppBarStyle`'s doc
             // comment. The title is the screen's top-level heading, so a
             // screen reader can jump to it.
-            toolbar_children.push(
-                Expanded::new(
-                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
-                        Align::new(AlignmentDirectional::CENTER_START).child(
-                            Semantics::new()
-                                .heading_level(HeadingLevel::H1)
-                                .child(ToolbarTitle {
-                                    style: title_style,
-                                    toolbar_height: self.toolbar_height,
-                                    title: title.clone(),
-                                }),
-                        ),
+            Expanded::new(
+                Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+                    Align::new(AlignmentDirectional::CENTER_START).child(
+                        Semantics::new()
+                            .heading_level(HeadingLevel::H1)
+                            .child(ToolbarTitle {
+                                style: title_style,
+                                toolbar_height: self.toolbar_height,
+                                title,
+                            }),
                     ),
-                )
-                .boxed(),
-            );
-        }
+                ),
+            )
+        });
         let mut actions = self.actions.clone();
         if actions.is_empty()
             && self.automatically_imply_actions
@@ -682,16 +674,13 @@ impl StatelessView for AppBar {
             let end = true;
             actions.push(DrawerButton { drawers, end }.boxed());
         }
-        if !actions.is_empty() {
-            // The title takes the free space; with none, a gap does, so the
-            // actions stay at the end edge.
-            if self.title.is_none() {
-                toolbar_children.push(Spacer::new().boxed());
-            }
-            toolbar_children.push(Row::new(actions).boxed());
-        }
+        // The title takes the free space; with none, a gap does, so the
+        // actions stay at the end edge.
+        let gap = (title.is_none() && !actions.is_empty()).then(Spacer::new);
+        let actions = (!actions.is_empty()).then(|| Row::new(actions));
 
-        let toolbar = Row::new(toolbar_children).cross_axis_alignment(CrossAxisAlignment::Center);
+        let toolbar = Row::new((leading, title, gap, actions))
+            .cross_axis_alignment(CrossAxisAlignment::Center);
 
         let themed_toolbar = IconTheme::new(
             IconThemeData::default().color(foreground_color),

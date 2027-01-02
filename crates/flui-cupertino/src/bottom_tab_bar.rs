@@ -351,19 +351,15 @@ impl StatelessView for CupertinoTabBar {
                 };
                 let color = if is_active { active } else { inactive };
 
-                let mut column_children: Vec<BoxedView> =
-                    vec![Expanded::new(flui_sdk::widgets::Center::new().child(icon)).boxed()];
-                if let Some(label) = &item.label {
-                    column_children.push(Text::new(label.clone()).boxed());
-                }
+                let icon = Expanded::new(flui_sdk::widgets::Center::new().child(icon));
+                let label = item.label.clone().map(Text::new);
 
                 let content = IconTheme::new(
                     IconThemeData::default().color(color).size(self.icon_size),
                     DefaultTextStyle::new(
                         tab_label_style.clone().with_color(color),
                         Padding::new(flui_sdk::geometry::EdgeInsets::only_bottom(4.0)).child(
-                            Column::new(column_children)
-                                .main_axis_alignment(MainAxisAlignment::End),
+                            Column::new((icon, label)).main_axis_alignment(MainAxisAlignment::End),
                         ),
                     ),
                 );

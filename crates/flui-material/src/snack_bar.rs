@@ -297,23 +297,16 @@ fn build_content(snack_bar: &SnackBar, theme: &ThemeData, direction: TextDirecti
         direction,
     );
 
-    let mut row_children: Vec<BoxedView> = vec![
-        Expanded::new(
-            Padding::new(EdgeInsets::symmetric(SINGLE_LINE_VERTICAL_PADDING, 0.0)).child(
-                DefaultTextStyle::new(content_text_style, snack_bar.content.clone()),
-            ),
-        )
-        .boxed(),
-    ];
-    if let Some(action) = &snack_bar.action {
-        row_children.push(
-            Padding::new(EdgeInsets::symmetric(0.0, HORIZONTAL_PADDING / 2.0))
-                .child(action.clone())
-                .boxed(),
-        );
-    }
+    let content = Expanded::new(
+        Padding::new(EdgeInsets::symmetric(SINGLE_LINE_VERTICAL_PADDING, 0.0)).child(
+            DefaultTextStyle::new(content_text_style, snack_bar.content.clone()),
+        ),
+    );
+    let action = snack_bar.action.clone().map(|action| {
+        Padding::new(EdgeInsets::symmetric(0.0, HORIZONTAL_PADDING / 2.0)).child(action)
+    });
 
-    let padded = Padding::new(content_padding).child(Row::new(row_children));
+    let padded = Padding::new(content_padding).child(Row::new((content, action)));
     let safe_area = SafeArea::new(padded).top(false);
 
     // A status message: announced politely when it appears, without moving

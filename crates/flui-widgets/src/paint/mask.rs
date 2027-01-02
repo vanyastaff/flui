@@ -66,9 +66,9 @@ impl ConfiguredView for Mask {
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&flui_view::BoxedView)) {
-        if let (Some(child), Some(shape)) = (self.child.as_ref(), self.shape.as_ref()) {
-            visitor(child);
-            visitor(shape);
+        if let (Some(child), Some(shape)) = (self.child.get(), self.shape.get()) {
+            visitor(&child);
+            visitor(&shape);
         }
     }
 }

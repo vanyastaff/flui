@@ -264,17 +264,13 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
 
 /// `input` above its error line, when there is an error.
 fn with_error_line(input: BoxedView, error: Option<String>) -> BoxedView {
-    let mut children = vec![input];
-    if let Some(error) = error {
-        children.push(
-            Semantics::new()
-                .container(true)
-                .live_region(LiveSetting::Polite)
-                .child(Text::new(error).style(TextStyle::default().with_color(ERROR_COLOR)))
-                .boxed(),
-        );
-    }
-    Column::new(children)
+    let error = error.map(|error| {
+        Semantics::new()
+            .container(true)
+            .live_region(LiveSetting::Polite)
+            .child(Text::new(error).style(TextStyle::default().with_color(ERROR_COLOR)))
+    });
+    Column::new((input, error))
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .main_axis_size(MainAxisSize::Min)
         .boxed()

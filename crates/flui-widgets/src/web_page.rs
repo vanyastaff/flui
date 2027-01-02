@@ -523,8 +523,8 @@ impl ViewState<WebView> for WebViewState {
                 (Some(number), place)
             }
         };
-        if let Some(placeholder) = view.placeholder.as_ref() {
-            place = place.placeholder(placeholder.clone());
+        if let Some(placeholder) = view.placeholder.get() {
+            place = place.placeholder(placeholder);
         }
         PagePlace {
             key: ValueKey::new((self.pages, number)),

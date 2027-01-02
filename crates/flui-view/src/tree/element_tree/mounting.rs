@@ -407,6 +407,9 @@ impl ElementTree {
         self.get_mut(parent)
             .expect("BUG: a parent whose child is being mounted stays in the tree")
             .push_child(inserted.id(), slot);
+        if let Some(node) = self.get_mut(inserted.id()) {
+            node.set_place(view.place());
+        }
         inserted
     }
 
