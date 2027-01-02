@@ -89,62 +89,46 @@ impl Week {
 }
 
 /// The dashboard.
-#[derive(Clone, Debug, Default, StatefulView)]
-pub struct Pulse;
-
-/// Which week the dashboard shows.
-#[derive(Debug)]
-pub struct PulseState {
-    last_week: Signal<bool>,
-}
-
-impl StatefulView for Pulse {
-    type State = PulseState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> PulseState {
-        PulseState {
-            last_week: ctx.signal(false),
-        }
-    }
-}
-
-impl ViewState<Pulse> for PulseState {
-    fn build(&self, _view: &Pulse, ctx: &dyn BuildContext) -> impl IntoView {
-        let last_week = self.last_week.get(ctx);
-        let figures = Animated::new(if last_week { 1.0 } else { 0.0 }, |share: &f64| {
-            let week = Week::between(*share);
-            Column::new((
-                stats(week),
-                SizedBox::height(212.0)
-                    .child(Row::new((rings(week), Expanded::new(steps(week)))).spacing(16.0)),
-            ))
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .main_axis_size(MainAxisSize::Min)
-            .spacing(20.0)
-        })
-        .duration(TURN);
-        MaterialApp::new(
-            Container::new().color(GROUND).child(
-                Row::new((
-                    rail(),
-                    Expanded::new(
-                        Padding::all(24.0).child(
-                            Column::new((
-                                header(self.last_week, last_week),
-                                figures,
-                                Expanded::new(workouts(last_week)),
-                            ))
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .spacing(20.0),
-                        ),
+#[component]
+#[derive(Debug, Default)]
+pub fn Pulse(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(false))] last_week: Signal<bool>,
+) -> impl IntoView {
+    let shown = last_week.get(ctx);
+    let figures = Animated::new(if shown { 1.0 } else { 0.0 }, |share: &f64| {
+        let week = Week::between(*share);
+        Column::new((
+            stats(week),
+            SizedBox::height(212.0)
+                .child(Row::new((rings(week), Expanded::new(steps(week)))).spacing(16.0)),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .main_axis_size(MainAxisSize::Min)
+        .spacing(20.0)
+    })
+    .duration(TURN);
+    MaterialApp::new(
+        Container::new().color(GROUND).child(
+            Row::new((
+                rail(),
+                Expanded::new(
+                    Padding::all(24.0).child(
+                        Column::new((
+                            header(last_week, shown),
+                            figures,
+                            Expanded::new(workouts(shown)),
+                        ))
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .spacing(20.0),
                     ),
-                ))
-                .cross_axis_alignment(CrossAxisAlignment::Stretch),
-            ),
-        )
-        .theme(ThemeData::dark())
-        .theme_mode(ThemeMode::Dark)
-    }
+                ),
+            ))
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        ),
+    )
+    .theme(ThemeData::dark())
+    .theme_mode(ThemeMode::Dark)
 }
 
 /// The places of the application, the first one open.

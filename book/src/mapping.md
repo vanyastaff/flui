@@ -5,10 +5,10 @@ struct in `crates/`.
 
 | Flutter | FLUI | Where |
 |---|---|---|
-| `StatelessWidget` | `StatelessView` (`#[derive(StatelessView)]`) | `crates/flui-view/src/view/stateless.rs` |
-| `StatefulWidget` + `State<T>` | `StatefulView` + `ViewState<V>` | `crates/flui-view/src/view/stateful.rs` |
+| `StatelessWidget` | a function marked `#[component]`; `StatelessView`, which it writes | `crates/flui-view/src/view/stateless.rs` |
+| `StatefulWidget` + `State<T>` | `#[component]` with a `#[state(..)]` parameter; `StatefulView` + `ViewState<V>` | `crates/flui-view/src/view/stateful.rs` |
 | `BuildContext` | `BuildContext` trait for `build`; the presentation capabilities (`rebuild_handle()`, `post_frame_handle()`, `text_input_handle()`, `focus_manager()`, ...) live on its `LifecycleContext` subtrait, which only `create_state`/`init_state`/`did_change_dependencies` receive (ADR-0078) | `crates/flui-view/src/context/build_context.rs` |
-| `setState(() => ...)` | A `Signal<T>` created with `ctx.signal(..)` in `create_state`, written through the `ctx` of an event callback; the signal rebuilds the elements that read it | `crates/flui-view/src/reactive/`, `crates/flui-view/src/context/build_context.rs` |
+| `setState(() => ...)` | A `Signal<T>` created with `#[state(ctx.signal(..))]`, written through the `ctx` of an event callback; the signal rebuilds the elements that read it | `crates/flui-view/src/reactive/`, `crates/flui-view/src/context/build_context.rs` |
 | `InheritedWidget` | `InheritedView` | `crates/flui-view/src/view/inherited.rs` |
 | `Navigator` | The page stack inside a `Router<R>`; a page reaches its router with `Router::of(ctx)` (`GoRouter.of(context)`) and its own route with `PageHandle::of(ctx)` (`ModalRoute.of(context)`), and `Route`, `PageRoute` and `PageTransitions` shape how a page is presented | `crates/flui-widgets/src/navigator/` |
 | `Router` | `Router<R: Routable>` + `RouterHandle<R>`, with `#[derive(Routable)]` on a route enum | `crates/flui-widgets/src/router/` |
@@ -57,5 +57,5 @@ struct in `crates/`.
 ## State outside the table
 
 Flutter has no built-in equivalent of FLUI's presentation-scoped signals: `Signal<T>` (ADR-0074) is a
-`Copy` handle created with `ctx.signal(value)` in `create_state`, read in `build`, and written from an
+`Copy` handle created with `#[state(ctx.signal(value))]`, read in the body, and written from an
 event callback. See [State](concepts/state.md) for it and the other ways state enters the tree.

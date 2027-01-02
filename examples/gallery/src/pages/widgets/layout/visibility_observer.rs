@@ -22,58 +22,41 @@ enum Reach {
 
 /// The seventh row of a list that scrolls, observed at quarters, with what its observer reported
 /// last written below the list, so the report never moves the list.
-#[derive(Clone, StatefulView)]
-struct Observed {
-    reach: Reach,
-}
-
-struct Report {
-    last: Signal<String>,
-}
-
-impl StatefulView for Observed {
-    type State = Report;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Report {
-            last: ctx.signal("nothing yet".to_owned()),
-        }
-    }
-}
-
-impl ViewState<Observed> for Report {
-    fn build(&self, view: &Observed, ctx: &dyn BuildContext) -> impl IntoView {
-        let last = self.last;
-        let quarters = VisibilityThresholds::try_new(&[0.0, 0.25, 0.5, 0.75, 1.0])
-            .expect("BUG: the quarters lie in 0.0..=1.0 and are fewer than MAX_LEN");
-        let margin = match view.reach {
-            Reach::Clip => EdgeInsets::ZERO,
-            Reach::AheadByARow => EdgeInsets::new(0.0, 0.0, 32.0, 0.0),
-        };
-        let observed = VisibilityObserver::new(
-            move |ctx, visibility| last.set(ctx, reported(visibility)),
-            stage::tile(swatch::SUBJECT, 96.0, 32.0),
-        )
-        .thresholds(quarters)
-        .margin(margin);
-        let rows: Vec<BoxedView> = (0..12)
-            .map(|row| {
-                if row == 6 {
-                    observed.clone().boxed()
-                } else {
-                    stage::tile(swatch::GROUND, 96.0, 32.0).boxed()
-                }
-            })
-            .collect();
-        Column::new((
-            SizedBox::height(160.0).child(
-                SingleChildScrollView::new()
-                    .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start)),
-            ),
-            Text::new(format!("Reported: {}", last.get(ctx))),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    }
+#[component]
+fn Observed(
+    ctx: &dyn BuildContext,
+    reach: &Reach,
+    #[state(ctx.signal("nothing yet".to_owned()))] last: Signal<String>,
+) -> impl IntoView {
+    let quarters = VisibilityThresholds::try_new(&[0.0, 0.25, 0.5, 0.75, 1.0])
+        .expect("BUG: the quarters lie in 0.0..=1.0 and are fewer than MAX_LEN");
+    let margin = match reach {
+        Reach::Clip => EdgeInsets::ZERO,
+        Reach::AheadByARow => EdgeInsets::new(0.0, 0.0, 32.0, 0.0),
+    };
+    let observed = VisibilityObserver::new(
+        move |ctx, visibility| last.set(ctx, reported(visibility)),
+        stage::tile(swatch::SUBJECT, 96.0, 32.0),
+    )
+    .thresholds(quarters)
+    .margin(margin);
+    let rows: Vec<BoxedView> = (0..12)
+        .map(|row| {
+            if row == 6 {
+                observed.clone().boxed()
+            } else {
+                stage::tile(swatch::GROUND, 96.0, 32.0).boxed()
+            }
+        })
+        .collect();
+    Column::new((
+        SizedBox::height(160.0).child(
+            SingleChildScrollView::new()
+                .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start)),
+        ),
+        Text::new(format!("Reported: {}", last.get(ctx))),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 pub(super) const PAGE: Page = Page {

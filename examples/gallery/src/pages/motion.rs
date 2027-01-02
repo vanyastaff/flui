@@ -21,39 +21,22 @@ pub fn on_demand(build: fn(bool) -> BoxedView) -> BoxedView {
     OnDemand { build }.boxed()
 }
 
-#[derive(Clone, StatefulView)]
-struct OnDemand {
+#[component]
+fn OnDemand(
+    ctx: &dyn BuildContext,
     build: fn(bool) -> BoxedView,
-}
-
-struct OnDemandState {
-    running: Signal<bool>,
-}
-
-impl StatefulView for OnDemand {
-    type State = OnDemandState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        OnDemandState {
-            running: ctx.signal(false),
-        }
-    }
-}
-
-impl ViewState<OnDemand> for OnDemandState {
-    fn build(&self, view: &OnDemand, ctx: &dyn BuildContext) -> impl IntoView {
-        let running = self.running;
-        let on = running.get(ctx);
-        Column::new((
-            Align::new(Alignment::CENTER_LEFT).child(
-                RawButton::new(Text::new(if on { STOP } else { RUN }))
-                    .on_pressed(move |ctx| running.update(ctx, |on| *on = !*on)),
-            ),
-            SizedBox::height(8.0),
-            (view.build)(on),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    }
+    #[state(ctx.signal(false))] running: Signal<bool>,
+) -> impl IntoView {
+    let on = running.get(ctx);
+    Column::new((
+        Align::new(Alignment::CENTER_LEFT).child(
+            RawButton::new(Text::new(if on { STOP } else { RUN }))
+                .on_pressed(move |ctx| running.update(ctx, |on| *on = !*on)),
+        ),
+        SizedBox::height(8.0),
+        (build)(on),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
 }
 
 /// A story `build` draws from the number of presses of the `Play` button above it. What it

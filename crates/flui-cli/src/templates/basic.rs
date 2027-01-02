@@ -67,13 +67,9 @@ pub fn run() -> Result<(), flui::LaunchError> {
     flui::run_app(HelloView)
 }
 
-#[derive(Clone, StatelessView)]
-pub struct HelloView;
-
-impl StatelessView for HelloView {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Center::new().child(Text::new("Hello, FLUI!"))
-    }
+#[component]
+pub fn HelloView() -> impl IntoView {
+    Center::new().child(Text::new("Hello, FLUI!"))
 }
 "#;
 

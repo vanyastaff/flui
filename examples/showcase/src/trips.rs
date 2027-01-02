@@ -33,86 +33,81 @@ const INK: Color = Color::rgb(22, 29, 29);
 const MUTED: Color = Color::rgb(63, 73, 72);
 
 /// The planner's first screen.
-#[derive(Clone, Debug, Default, StatelessView)]
-pub struct Trips;
-
-impl StatelessView for Trips {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        MaterialApp::new(
-            Scaffold::new()
-                .background_color(SURFACE)
-                .body(
-                    Column::new((
-                        Padding::only(20.0, 36.0, 20.0, 0.0).child(
-                            Column::new((
-                                label("Where next, Sam?", 14.0, MUTED, FontWeight::NORMAL),
-                                label("Trips", 34.0, INK, FontWeight::BOLD),
-                            ))
-                            .cross_axis_alignment(CrossAxisAlignment::Start)
-                            .spacing(2.0),
-                        ),
-                        Padding::only(16.0, 0.0, 16.0, 0.0).child(
-                            Row::new((
-                                FilterChip::new(Text::new("Mountains"))
-                                    .selected(true)
-                                    .on_selected(|_ctx, _selected| {}),
-                                FilterChip::new(Text::new("Coast"))
-                                    .on_selected(|_ctx, _selected| {}),
-                                FilterChip::new(Text::new("Cities"))
-                                    .on_selected(|_ctx, _selected| {}),
-                            ))
-                            .spacing(8.0),
-                        ),
-                        SizedBox::height(212.0).child(
-                            CarouselView::builder(PLACES.len(), |_ctx, scope, index| {
-                                place(scope, &PLACES[index]).boxed()
-                            })
-                            .padding(EdgeInsets::symmetric(0.0, 4.0)),
-                        ),
-                        Padding::only(20.0, 4.0, 20.0, 0.0).child(label(
-                            "Upcoming",
-                            18.0,
-                            INK,
-                            FontWeight::W600,
-                        )),
-                        upcoming(
-                            0xE539,
-                            Color::rgb(255, 224, 209),
-                            "Lisbon",
-                            "3 to 7 May",
-                            "2 tickets",
-                        ),
-                        upcoming(
-                            0xE53A,
-                            PRIMARY_CONTAINER,
-                            "Kyoto",
-                            "12 to 20 October",
-                            "Ryokan booked",
-                        ),
-                        upcoming(
-                            0xE52F,
-                            Color::rgb(226, 223, 255),
-                            "Patagonia",
-                            "4 to 18 January",
-                            "Planning",
-                        ),
-                    ))
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .spacing(14.0),
-                )
-                .bottom_navigation_bar(
-                    NavigationBar::new(vec![
-                        NavigationDestination::new(icon(0xE87A, 24.0, INK), "Explore"),
-                        NavigationDestination::new(icon(0xE866, 24.0, INK), "Saved"),
-                        NavigationDestination::new(icon(0xF235, 24.0, INK), "Trips"),
-                        NavigationDestination::new(icon(0xE7FD, 24.0, INK), "Profile"),
-                    ])
-                    .selected_index(0),
-                ),
-        )
-        .theme(theme())
-        .theme_mode(ThemeMode::Light)
-    }
+#[component]
+#[derive(Debug, Default)]
+pub fn Trips() -> impl IntoView {
+    MaterialApp::new(
+        Scaffold::new()
+            .background_color(SURFACE)
+            .body(
+                Column::new((
+                    Padding::only(20.0, 36.0, 20.0, 0.0).child(
+                        Column::new((
+                            label("Where next, Sam?", 14.0, MUTED, FontWeight::NORMAL),
+                            label("Trips", 34.0, INK, FontWeight::BOLD),
+                        ))
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .spacing(2.0),
+                    ),
+                    Padding::only(16.0, 0.0, 16.0, 0.0).child(
+                        Row::new((
+                            FilterChip::new(Text::new("Mountains"))
+                                .selected(true)
+                                .on_selected(|_ctx, _selected| {}),
+                            FilterChip::new(Text::new("Coast")).on_selected(|_ctx, _selected| {}),
+                            FilterChip::new(Text::new("Cities")).on_selected(|_ctx, _selected| {}),
+                        ))
+                        .spacing(8.0),
+                    ),
+                    SizedBox::height(212.0).child(
+                        CarouselView::builder(PLACES.len(), |_ctx, scope, index| {
+                            place(scope, &PLACES[index]).boxed()
+                        })
+                        .padding(EdgeInsets::symmetric(0.0, 4.0)),
+                    ),
+                    Padding::only(20.0, 4.0, 20.0, 0.0).child(label(
+                        "Upcoming",
+                        18.0,
+                        INK,
+                        FontWeight::W600,
+                    )),
+                    upcoming(
+                        0xE539,
+                        Color::rgb(255, 224, 209),
+                        "Lisbon",
+                        "3 to 7 May",
+                        "2 tickets",
+                    ),
+                    upcoming(
+                        0xE53A,
+                        PRIMARY_CONTAINER,
+                        "Kyoto",
+                        "12 to 20 October",
+                        "Ryokan booked",
+                    ),
+                    upcoming(
+                        0xE52F,
+                        Color::rgb(226, 223, 255),
+                        "Patagonia",
+                        "4 to 18 January",
+                        "Planning",
+                    ),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .spacing(14.0),
+            )
+            .bottom_navigation_bar(
+                NavigationBar::new(vec![
+                    NavigationDestination::new(icon(0xE87A, 24.0, INK), "Explore"),
+                    NavigationDestination::new(icon(0xE866, 24.0, INK), "Saved"),
+                    NavigationDestination::new(icon(0xF235, 24.0, INK), "Trips"),
+                    NavigationDestination::new(icon(0xE7FD, 24.0, INK), "Profile"),
+                ])
+                .selected_index(0),
+            ),
+    )
+    .theme(theme())
+    .theme_mode(ThemeMode::Light)
 }
 
 /// Material 3's light baseline in a teal scheme.

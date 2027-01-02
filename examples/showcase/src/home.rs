@@ -51,81 +51,59 @@ const INDIGO: Color = Color::rgb(88, 86, 214);
 const DIMMING: Duration = Duration::from_millis(450);
 
 /// The remote's living-room screen.
-#[derive(Clone, Debug, Default, StatefulView)]
-pub struct Home;
-
-/// What the rows switch.
-#[derive(Debug)]
-pub struct HomeState {
-    lights: Signal<bool>,
-    speaker: Signal<bool>,
-    garden: Signal<bool>,
-    room: Rc<Room>,
-}
-
-impl StatefulView for Home {
-    type State = HomeState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> HomeState {
-        HomeState {
-            lights: ctx.signal(true),
-            speaker: ctx.signal(true),
-            garden: ctx.signal(false),
-            room: Rc::new(Room::new()),
-        }
-    }
-}
-
-impl ViewState<Home> for HomeState {
-    fn build(&self, _view: &Home, ctx: &dyn BuildContext) -> impl IntoView {
-        let playing = self.speaker.get(ctx);
-        CupertinoApp::new(
-            CupertinoPageScaffold::new(
-                Padding::only(16.0, 56.0, 16.0, 0.0).child(
-                    Column::new((
-                        label("Good evening", 34.0, INK, FontWeight::BOLD),
-                        stage(Rc::clone(&self.room), self.lights.get(ctx)),
-                        now_playing(playing),
-                        group(vec![
-                            switch_row(0xE0F0, ORANGE, "Ceiling lights", self.lights, ctx),
-                            switch_row(0xE32D, INDIGO, "Speaker", self.speaker, ctx),
-                            value_row(0xF076, RED, "Thermostat", "21.5°"),
-                            value_row(0xE897, BLUE, "Front door", "Locked"),
-                            switch_row(0xEA63, GREEN, "Garden lights", self.garden, ctx),
-                        ]),
-                        SizedBox::height(50.0).child(
-                            CupertinoButton::filled(label(
-                                "Play everywhere",
-                                17.0,
-                                Color::WHITE,
-                                FontWeight::W600,
-                            ))
-                            // The padding of a large button leaves 18 px of these 50, less than the line
-                            // of the label.
-                            .padding(EdgeInsets::symmetric(14.0, 20.0))
-                            .on_pressed({
-                                let speaker = self.speaker;
-                                move |ctx| speaker.set(ctx, true)
-                            }),
-                        ),
-                    ))
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .spacing(16.0),
-                ),
-            )
-            .navigation_bar(
-                CupertinoNavigationBar::new()
-                    .middle(label("Living room", 17.0, INK, FontWeight::W600))
-                    .trailing(Padding::only(0.0, 0.0, 12.0, 0.0).child(label(
-                        "Edit",
-                        17.0,
-                        BLUE,
-                        FontWeight::NORMAL,
-                    ))),
-            )
-            .background_color(GROUPED),
+#[component]
+#[derive(Debug, Default)]
+pub fn Home(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(true))] lights: Signal<bool>,
+    #[state(ctx.signal(true))] speaker: Signal<bool>,
+    #[state(ctx.signal(false))] garden: Signal<bool>,
+    #[state(Rc::new(Room::new()))] room: &Rc<Room>,
+) -> impl IntoView {
+    let playing = speaker.get(ctx);
+    CupertinoApp::new(
+        CupertinoPageScaffold::new(
+            Padding::only(16.0, 56.0, 16.0, 0.0).child(
+                Column::new((
+                    label("Good evening", 34.0, INK, FontWeight::BOLD),
+                    stage(Rc::clone(&room), lights.get(ctx)),
+                    now_playing(playing),
+                    group(vec![
+                        switch_row(0xE0F0, ORANGE, "Ceiling lights", lights, ctx),
+                        switch_row(0xE32D, INDIGO, "Speaker", speaker, ctx),
+                        value_row(0xF076, RED, "Thermostat", "21.5°"),
+                        value_row(0xE897, BLUE, "Front door", "Locked"),
+                        switch_row(0xEA63, GREEN, "Garden lights", garden, ctx),
+                    ]),
+                    SizedBox::height(50.0).child(
+                        CupertinoButton::filled(label(
+                            "Play everywhere",
+                            17.0,
+                            Color::WHITE,
+                            FontWeight::W600,
+                        ))
+                        // The padding of a large button leaves 18 px of these 50, less than the line
+                        // of the label.
+                        .padding(EdgeInsets::symmetric(14.0, 20.0))
+                        .on_pressed(move |ctx| speaker.set(ctx, true)),
+                    ),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .spacing(16.0),
+            ),
         )
-    }
+        .navigation_bar(
+            CupertinoNavigationBar::new()
+                .middle(label("Living room", 17.0, INK, FontWeight::W600))
+                .trailing(Padding::only(0.0, 0.0, 12.0, 0.0).child(label(
+                    "Edit",
+                    17.0,
+                    BLUE,
+                    FontWeight::NORMAL,
+                ))),
+        )
+        .background_color(GROUPED),
+    )
 }
 
 /// The speaker and the lamp on a soft round ground, dimmed to dusk as the ceiling lights go out.

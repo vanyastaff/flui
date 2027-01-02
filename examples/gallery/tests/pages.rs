@@ -441,17 +441,13 @@ fn no_page_breaks_a_layout_rule_at_twice_the_text() {
 }
 
 /// A view that panics when it is built.
-#[derive(Clone, StatelessView)]
-struct PanicsInBuild;
-
-impl StatelessView for PanicsInBuild {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        assert!(
-            std::hint::black_box(false),
-            "the view of this test panics in build"
-        );
-        SizedBox::shrink()
-    }
+#[component]
+fn PanicsInBuild() -> impl IntoView {
+    assert!(
+        std::hint::black_box(false),
+        "the view of this test panics in build"
+    );
+    SizedBox::shrink()
 }
 
 /// A view that panics when it is built stopped after it was built running.

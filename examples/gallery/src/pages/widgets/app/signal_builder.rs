@@ -68,46 +68,30 @@ const TABLES: u32 = 6;
 
 /// Tables to pick one of. Each asks whether it is the picked one, so a pick rebuilds the table
 /// that was picked and the one that is.
-#[derive(Clone, StatefulView)]
-struct Tables;
-
-struct TablesState {
-    picked: SelectedKey<u32>,
-}
-
-impl StatefulView for Tables {
-    type State = TablesState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        TablesState {
-            picked: ctx.selected_key(Some(2)),
-        }
-    }
-}
-
-impl ViewState<Tables> for TablesState {
-    fn build(&self, _view: &Tables, _ctx: &dyn BuildContext) -> impl IntoView {
-        let picked = self.picked;
-        let tables = (1..=TABLES).map(move |table| {
-            let mark = SignalBuilder::new(move |ctx| {
-                let ink = if picked.is(ctx, &table) {
-                    swatch::SUBJECT
-                } else {
-                    swatch::GROUND
-                };
-                stage::tile(ink, 24.0, 24.0)
-            });
-            Column::new((
-                mark,
-                RawButton::new(Text::new(format!("Table {table}")))
-                    .on_pressed(move |ctx| picked.select(ctx, table).map(drop)),
-            ))
-            .boxed()
+#[component]
+fn Tables(
+    ctx: &dyn BuildContext,
+    #[state(ctx.selected_key(Some(2)))] picked: SelectedKey<u32>,
+) -> impl IntoView {
+    let tables = (1..=TABLES).map(move |table| {
+        let mark = SignalBuilder::new(move |ctx| {
+            let ink = if picked.is(ctx, &table) {
+                swatch::SUBJECT
+            } else {
+                swatch::GROUND
+            };
+            stage::tile(ink, 24.0, 24.0)
         });
-        Wrap::new(tables.collect::<Vec<_>>())
-            .spacing(8.0)
-            .run_spacing(8.0)
-    }
+        Column::new((
+            mark,
+            RawButton::new(Text::new(format!("Table {table}")))
+                .on_pressed(move |ctx| picked.select(ctx, table).map(drop)),
+        ))
+        .boxed()
+    });
+    Wrap::new(tables.collect::<Vec<_>>())
+        .spacing(8.0)
+        .run_spacing(8.0)
 }
 
 pub(super) const PAGE: Page = Page {

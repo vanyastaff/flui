@@ -19,93 +19,75 @@ enum Sheet {
 impl Intent for Sheet {}
 
 /// A page with a field below a menu bar. The line under the field says what the bar did last.
-#[derive(Clone, StatefulView)]
-struct Editor {
+#[component]
+fn Editor(
+    ctx: &dyn BuildContext,
     styled: bool,
-}
-
-struct EditorState {
-    grid: Signal<bool>,
-    last: Signal<&'static str>,
+    #[state(ctx.signal(true))] grid: Signal<bool>,
+    #[state(ctx.signal("nothing yet"))] last: Signal<&'static str>,
+    #[state(TextEditingController::with_text("Undo here is the field's"))]
     text: TextEditingController,
-}
-
-impl StatefulView for Editor {
-    type State = EditorState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        EditorState {
-            grid: ctx.signal(true),
-            last: ctx.signal("nothing yet"),
-            text: TextEditingController::with_text("Undo here is the field's"),
-        }
-    }
-}
-
-impl ViewState<Editor> for EditorState {
-    fn build(&self, view: &Editor, ctx: &dyn BuildContext) -> impl IntoView {
-        let (grid, last) = (self.grid, self.last);
-        let shows_grid = grid.get(ctx);
-        let key = SingleActivator::character;
-        let page = Padding::all(16.0).child(
-            Column::new((
-                SizedBox::width(240.0).child(
-                    Semantics::new()
-                        .label("Note")
-                        .child(RawTextField::new(self.text.clone())),
+) -> impl IntoView {
+    let shows_grid = grid.get(ctx);
+    let key = SingleActivator::character;
+    let page = Padding::all(16.0).child(
+        Column::new((
+            SizedBox::width(240.0).child(
+                Semantics::new()
+                    .label("Note")
+                    .child(RawTextField::new(text.clone())),
+            ),
+            Text::new(format!("The bar did {}", last.get(ctx))),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .spacing(8.0),
+    );
+    let mut bar = MenuBar::new(page)
+        .file([GestureCommand::new("New", Sheet::New)
+            .command_key(key("n"))
+            .into()])
+        .edit([GestureCommand::new("Undo", Sheet::Undo)
+            .command_key(key("z"))
+            .into()])
+        .view([GestureCommand::new("Grid", Sheet::Grid)
+            .checked(shows_grid)
+            .into()])
+        .menu(
+            "Sheet",
+            [
+                GestureCommand::new("Add", Sheet::New).into(),
+                MenuEntry::submenu(
+                    "Add from",
+                    [
+                        GestureCommand::new("A template", Sheet::New).into(),
+                        GestureCommand::new("A file", Sheet::New).into(),
+                    ],
                 ),
-                Text::new(format!("The bar did {}", last.get(ctx))),
-            ))
-            .cross_axis_alignment(CrossAxisAlignment::Start)
-            .spacing(8.0),
+                MenuEntry::separator(),
+                GestureCommand::new("Show grid", Sheet::Grid)
+                    .checked(shows_grid)
+                    .into(),
+            ],
         );
-        let mut bar = MenuBar::new(page)
-            .file([GestureCommand::new("New", Sheet::New)
-                .command_key(key("n"))
-                .into()])
-            .edit([GestureCommand::new("Undo", Sheet::Undo)
-                .command_key(key("z"))
-                .into()])
-            .view([GestureCommand::new("Grid", Sheet::Grid)
-                .checked(shows_grid)
-                .into()])
-            .menu(
-                "Sheet",
-                [
-                    GestureCommand::new("Add", Sheet::New).into(),
-                    MenuEntry::submenu(
-                        "Add from",
-                        [
-                            GestureCommand::new("A template", Sheet::New).into(),
-                            GestureCommand::new("A file", Sheet::New).into(),
-                        ],
-                    ),
-                    MenuEntry::separator(),
-                    GestureCommand::new("Show grid", Sheet::Grid)
-                        .checked(shows_grid)
-                        .into(),
-                ],
-            );
-        if view.styled {
-            bar = bar.style(
-                MenuBarStyle::new()
-                    .surface(swatch::SUBJECT)
-                    .highlight(swatch::GROUND)
-                    .title_padding(EdgeInsets::symmetric(10.0, 16.0)),
-            );
-        }
-        Actions::new(bar).action(CallbackAction::new(move |ctx, sheet: &Sheet| {
-            // The page is gone once its signals are: nothing is left to show the choice.
-            let _gone = match sheet {
-                Sheet::New => last.set(ctx, "a new sheet"),
-                Sheet::Undo => last.set(ctx, "an undo"),
-                Sheet::Grid => {
-                    let _gone = grid.set(ctx, !shows_grid);
-                    last.set(ctx, "the grid")
-                }
-            };
-        }))
+    if styled {
+        bar = bar.style(
+            MenuBarStyle::new()
+                .surface(swatch::SUBJECT)
+                .highlight(swatch::GROUND)
+                .title_padding(EdgeInsets::symmetric(10.0, 16.0)),
+        );
     }
+    Actions::new(bar).action(CallbackAction::new(move |ctx, sheet: &Sheet| {
+        // The page is gone once its signals are: nothing is left to show the choice.
+        let _gone = match sheet {
+            Sheet::New => last.set(ctx, "a new sheet"),
+            Sheet::Undo => last.set(ctx, "an undo"),
+            Sheet::Grid => {
+                let _gone = grid.set(ctx, !shows_grid);
+                last.set(ctx, "the grid")
+            }
+        };
+    }))
 }
 
 /// The editor in the height its window would give it: the page under a bar fills what is left.

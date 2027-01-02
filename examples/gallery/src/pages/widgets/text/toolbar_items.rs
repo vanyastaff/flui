@@ -46,33 +46,15 @@ impl ViewState<Steered> for SteeredState {
 }
 
 /// A toolbar whose overflow button grows it down from its row.
-#[derive(Clone, StatefulView)]
-struct Growing;
-
-struct GrowingState {
-    controller: ToolbarItemsController,
-    placement: ToolbarPlacementWatch,
-}
-
-impl StatefulView for Growing {
-    type State = GrowingState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        GrowingState {
-            controller: ToolbarItemsController::new(),
-            placement: ToolbarPlacementWatch::new(),
-        }
-    }
-}
-
-impl ViewState<Growing> for GrowingState {
-    fn build(&self, _view: &Growing, _ctx: &dyn BuildContext) -> impl IntoView {
-        let (controller, placement) = (self.controller.clone(), self.placement.clone());
-        let toolbar = commands().controller(self.controller.clone()).boxed();
-        AnimatedBuilder::new(Rc::new(self.controller.clone()), move || {
-            ToolbarUnfold::new(controller.is_expanded(), 40.0, &placement).child(toolbar.clone())
-        })
-    }
+#[component]
+fn Growing(
+    #[state(ToolbarItemsController::new())] controller: ToolbarItemsController,
+    #[state(ToolbarPlacementWatch::new())] placement: ToolbarPlacementWatch,
+) -> impl IntoView {
+    let toolbar = commands().controller(controller.clone()).boxed();
+    AnimatedBuilder::new(Rc::new(controller.clone()), move || {
+        ToolbarUnfold::new(controller.is_expanded(), 40.0, &placement).child(toolbar.clone())
+    })
 }
 
 pub(super) const PAGE: Page = Page {

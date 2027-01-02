@@ -8,24 +8,16 @@ of children is reordered or filtered.
 
 The key types a view writes are at `flui::view`: `ValueKey` and two widget-layer keys; `UniqueKey`
 and the `ViewKey` trait every key implements are at `flui::foundation`. A view holds its key in a
-field marked `#[view(key)]`, which the `StatelessView` and `StatefulView` derives read: the field
-is a key, an `Option` of one, or an `Rc<dyn ViewKey>` or `Box<dyn ViewKey>`.
+parameter marked `#[view(key)]` (a field, where the view is a struct of its own): a key, an `Option`
+of one, or an `Rc<dyn ViewKey>` or `Box<dyn ViewKey>`.
 
 ```rust
 # use flui::prelude::*;
 use flui::view::ValueKey;
 
-#[derive(Clone, StatelessView)]
-struct TodoRow {
-    #[view(key)]
-    key: ValueKey<u64>,
-    title: String,
-}
-
-impl StatelessView for TodoRow {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(self.title.clone())
-    }
+#[component]
+fn TodoRow(#[view(key)] key: ValueKey<u64>, title: &str) -> impl IntoView {
+    Text::new(title)
 }
 
 let row = TodoRow { key: ValueKey::new(7), title: "Buy milk".to_owned() };

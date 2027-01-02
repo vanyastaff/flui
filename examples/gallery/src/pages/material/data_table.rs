@@ -37,53 +37,37 @@ fn order(index: usize) -> DataRow {
 }
 
 /// Orders of which some are selected, by a checkbox in each row and one in the heading.
-#[derive(Clone, StatefulView)]
-struct SelectableOrders;
-
-struct Selected {
-    orders: Signal<Rc<BTreeSet<usize>>>,
-}
-
-impl StatefulView for SelectableOrders {
-    type State = Selected;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Selected {
-            orders: ctx.signal(Rc::new(BTreeSet::from([1]))),
-        }
-    }
-}
-
-impl ViewState<SelectableOrders> for Selected {
-    fn build(&self, _view: &SelectableOrders, ctx: &dyn BuildContext) -> impl IntoView {
-        let orders = self.orders;
-        let selected = orders.get(ctx);
-        let selection = match selected.len() {
-            0 => RowSelection::None,
-            ORDERS => RowSelection::All,
-            _ => RowSelection::Some,
-        };
-        let table = SliverDataTable::new(columns(), ORDERS, move |index| {
-            order(index)
-                .selected(selected.contains(&index))
-                .on_select_changed(move |ctx, select| {
-                    orders.update(ctx, |orders| {
-                        let orders = Rc::make_mut(orders);
-                        if select {
-                            orders.insert(index);
-                        } else {
-                            orders.remove(&index);
-                        }
-                    })
+#[component]
+fn SelectableOrders(
+    ctx: &dyn BuildContext,
+    #[state(ctx.signal(Rc::new(BTreeSet::from([1]))))] orders: Signal<Rc<BTreeSet<usize>>>,
+) -> impl IntoView {
+    let selected = orders.get(ctx);
+    let selection = match selected.len() {
+        0 => RowSelection::None,
+        ORDERS => RowSelection::All,
+        _ => RowSelection::Some,
+    };
+    let table = SliverDataTable::new(columns(), ORDERS, move |index| {
+        order(index)
+            .selected(selected.contains(&index))
+            .on_select_changed(move |ctx, select| {
+                orders.update(ctx, |orders| {
+                    let orders = Rc::make_mut(orders);
+                    if select {
+                        orders.insert(index);
+                    } else {
+                        orders.remove(&index);
+                    }
                 })
-        })
-        .selection(selection)
-        .on_select_all(move |ctx, select| {
-            let every = if select { 0..ORDERS } else { 0..0 };
-            orders.set(ctx, Rc::new(every.collect()))
-        });
-        CustomScrollView::new((table,))
-    }
+            })
+    })
+    .selection(selection)
+    .on_select_all(move |ctx, select| {
+        let every = if select { 0..ORDERS } else { 0..0 };
+        orders.set(ctx, Rc::new(every.collect()))
+    });
+    CustomScrollView::new((table,))
 }
 
 const PAGE: Page = Page {

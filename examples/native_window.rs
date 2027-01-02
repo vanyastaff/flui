@@ -19,44 +19,29 @@ use flui::platform::Unsupported;
 use flui::prelude::*;
 use flui::widgets::SafeArea;
 
-#[derive(Clone, StatefulView)]
-struct NativeWindowView;
-
-struct NativeWindowState {
+#[component]
+fn NativeWindowView(
+    ctx: &dyn BuildContext,
     /// The window this view is presented in, or why it has none.
-    window: Result<NativeWindow, Unsupported>,
+    #[state(ctx.capability::<NativeWindowCapability>())]
+    window: &Result<NativeWindow, Unsupported>,
     /// What the last command answered.
+    #[state(ctx.signal(String::from("Press a button.")))]
     status: Signal<String>,
     /// How many times the button that goes through several values was pressed.
-    turns: Rc<Cell<usize>>,
-}
-
-impl StatefulView for NativeWindowView {
-    type State = NativeWindowState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        NativeWindowState {
-            window: ctx.capability::<NativeWindowCapability>(),
-            status: ctx.signal(String::from("Press a button.")),
-            turns: Rc::default(),
-        }
-    }
-}
-
-impl ViewState<NativeWindowView> for NativeWindowState {
-    fn build(&self, _view: &NativeWindowView, ctx: &dyn BuildContext) -> impl IntoView {
-        let status = self.status;
-        let controls: BoxedView = match &self.window {
-            Ok(window) => system::controls(window, status, &self.turns),
-            Err(why) => Text::new(format!("This view has no window: {why}")).boxed(),
-        };
-        SafeArea::new(
-            Center::new().child(
-                Column::new((controls, SizedBox::height(16.0), Text::new(status.get(ctx))))
-                    .main_axis_alignment(MainAxisAlignment::Center),
-            ),
-        )
-    }
+    #[state(Rc::default())]
+    turns: &Rc<Cell<usize>>,
+) -> impl IntoView {
+    let controls: BoxedView = match &window {
+        Ok(window) => system::controls(window, status, &turns),
+        Err(why) => Text::new(format!("This view has no window: {why}")).boxed(),
+    };
+    SafeArea::new(
+        Center::new().child(
+            Column::new((controls, SizedBox::height(16.0), Text::new(status.get(ctx))))
+                .main_axis_alignment(MainAxisAlignment::Center),
+        ),
+    )
 }
 
 /// A button that runs `command` on the window and shows what it answered.

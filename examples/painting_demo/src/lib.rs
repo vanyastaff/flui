@@ -45,128 +45,124 @@ const INSET: f64 = 10.0;
 const LINE_ROW: f64 = 18.0;
 
 /// The root: every section, top to bottom, scrolling within the window.
-#[derive(Clone, StatelessView)]
-struct PaintingDemo;
-
-impl StatelessView for PaintingDemo {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let sections: Vec<BoxedView> = vec![
-            section(
-                "1. Basic Shapes",
-                figure_over(
-                    Drawing::BasicShapes,
-                    90.0,
-                    &["Red", "Green", "Blue", "Yellow", "Cyan", "Magenta"],
-                ),
+#[component]
+fn PaintingDemo() -> impl IntoView {
+    let sections: Vec<BoxedView> = vec![
+        section(
+            "1. Basic Shapes",
+            figure_over(
+                Drawing::BasicShapes,
+                90.0,
+                &["Red", "Green", "Blue", "Yellow", "Cyan", "Magenta"],
             ),
-            section(
-                "2. Rounded Rectangles",
-                figure_over(
-                    Drawing::RoundedRects,
-                    80.0,
-                    &["r=5", "r=15", "r=30", "r=50"],
-                ),
+        ),
+        section(
+            "2. Rounded Rectangles",
+            figure_over(
+                Drawing::RoundedRects,
+                80.0,
+                &["r=5", "r=15", "r=30", "r=50"],
             ),
-            section(
-                "3. Circles & Ovals",
-                figure(Drawing::CirclesAndOvals, 110.0).boxed(),
+        ),
+        section(
+            "3. Circles & Ovals",
+            figure(Drawing::CirclesAndOvals, 110.0).boxed(),
+        ),
+        section(
+            "4. Lines & Strokes",
+            figure_over(
+                Drawing::LinesAndStrokes,
+                5.0 * LINE_ROW,
+                &[
+                    "1, 2, 3, 5, 8 px",
+                    "stroke rect",
+                    "stroke rrect",
+                    "stroke circle",
+                ],
             ),
-            section(
-                "4. Lines & Strokes",
-                figure_over(
-                    Drawing::LinesAndStrokes,
-                    5.0 * LINE_ROW,
-                    &[
-                        "1, 2, 3, 5, 8 px",
-                        "stroke rect",
-                        "stroke rrect",
-                        "stroke circle",
-                    ],
-                ),
+        ),
+        section(
+            "5. Dashed Lines",
+            figure_beside(
+                Drawing::DashedLines,
+                &["10-5", "20-10", "5-5-15-5", "2-8 (dots)"],
             ),
-            section(
-                "5. Dashed Lines",
-                figure_beside(
-                    Drawing::DashedLines,
-                    &["10-5", "20-10", "5-5-15-5", "2-8 (dots)"],
-                ),
+        ),
+        section(
+            "6. Paths & Polygons",
+            figure_over(
+                Drawing::Paths,
+                120.0,
+                &[
+                    "Triangle", "Star", "Pentagon", "Hexagon", "Octagon", "Zigzag",
+                ],
             ),
-            section(
-                "6. Paths & Polygons",
-                figure_over(
-                    Drawing::Paths,
-                    120.0,
-                    &[
-                        "Triangle", "Star", "Pentagon", "Hexagon", "Octagon", "Zigzag",
-                    ],
-                ),
+        ),
+        section(
+            "7. Arcs",
+            figure_over(
+                Drawing::Arcs,
+                100.0,
+                &["90 deg", "180 deg", "45-225 deg", "270 deg", "Open arcs"],
             ),
-            section(
-                "7. Arcs",
-                figure_over(
-                    Drawing::Arcs,
-                    100.0,
-                    &["90 deg", "180 deg", "45-225 deg", "270 deg", "Open arcs"],
-                ),
+        ),
+        section(
+            "8. Gradients (Linear, Radial, Sweep)",
+            figure_over(
+                Drawing::Gradients,
+                100.0,
+                &[
+                    "Linear (rainbow)",
+                    "Linear (diagonal)",
+                    "Radial",
+                    "Sweep",
+                    "Gradient rrect",
+                ],
             ),
-            section(
-                "8. Gradients (Linear, Radial, Sweep)",
-                figure_over(
-                    Drawing::Gradients,
-                    100.0,
-                    &[
-                        "Linear (rainbow)",
-                        "Linear (diagonal)",
-                        "Radial",
-                        "Sweep",
-                        "Gradient rrect",
-                    ],
-                ),
+        ),
+        section(
+            "9. Transforms (translate, rotate, scale)",
+            figure_over(
+                Drawing::Transforms,
+                140.0,
+                &["Translate", "Rotate", "Scale", "Combined", "Nested"],
             ),
-            section(
-                "9. Transforms (translate, rotate, scale)",
-                figure_over(
-                    Drawing::Transforms,
-                    140.0,
-                    &["Translate", "Rotate", "Scale", "Combined", "Nested"],
-                ),
+        ),
+        section(
+            "10. Clipping",
+            figure_over(
+                Drawing::Clipping,
+                100.0,
+                &["clip_rect", "Clipped circles", "Nested clips"],
             ),
-            section(
-                "10. Clipping",
-                figure_over(
-                    Drawing::Clipping,
-                    100.0,
-                    &["clip_rect", "Clipped circles", "Nested clips"],
-                ),
+        ),
+        section(
+            "11. Double Rounded Rect (Frame)",
+            figure_over(
+                Drawing::DoubleRoundedRects,
+                100.0,
+                &["Thick frame", "Gradient frame", "Thin frame", "Asymmetric"],
             ),
-            section(
-                "11. Double Rounded Rect (Frame)",
-                figure_over(
-                    Drawing::DoubleRoundedRects,
-                    100.0,
-                    &["Thick frame", "Gradient frame", "Thin frame", "Asymmetric"],
-                ),
+        ),
+        section("12. Text Rendering", text_sizes()),
+        section(
+            "13. Opacity & Blending",
+            figure_over(
+                Drawing::Opacity,
+                100.0,
+                &["Decreasing alpha", "RGB overlap", "Alpha gradient"],
             ),
-            section("12. Text Rendering", text_sizes()),
-            section(
-                "13. Opacity & Blending",
-                figure_over(
-                    Drawing::Opacity,
-                    100.0,
-                    &["Decreasing alpha", "RGB overlap", "Alpha gradient"],
-                ),
+        ),
+    ];
+    ColoredBox::new(BACKGROUND).child(
+        SingleChildScrollView::new().child(
+            Padding::all(30.0).child(
+                Column::new(sections)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .spacing(30.0),
             ),
-        ];
-        ColoredBox::new(BACKGROUND).child(
-            SingleChildScrollView::new().child(
-                Padding::all(30.0).child(
-                    Column::new(sections)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .spacing(30.0),
-                ),
-            ),
-        )
-    }
+        ),
+    )
 }
 
 /// A section: its title above `body`, both as wide as the column.

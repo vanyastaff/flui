@@ -20,17 +20,11 @@ fn brand_theme() -> ThemeData {
 }
 
 /// A label in the primary colour of whichever theme is above it.
-#[derive(Clone, StatelessView)]
-struct Swatch {
-    name: &'static str,
-}
-
-impl StatelessView for Swatch {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let scheme = Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light);
-        Text::new(format!("{}: {}", self.name, scheme.primary.to_hex()))
-            .style(TextStyle::default().with_color(scheme.primary))
-    }
+#[component]
+fn Swatch(ctx: &dyn BuildContext, name: &'static str) -> impl IntoView {
+    let scheme = Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light);
+    Text::new(format!("{name}: {}", scheme.primary.to_hex()))
+        .style(TextStyle::default().with_color(scheme.primary))
 }
 
 fn app() -> MaterialApp {

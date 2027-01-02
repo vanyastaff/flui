@@ -381,6 +381,11 @@ pub trait Step {
     }
 }
 
+#[component]
+pub fn Tally(ctx: &dyn BuildContext, #[state(ctx.signal(7))] tally: Signal<u32>) -> impl IntoView {
+    Text::new(tally.get(ctx).to_string())
+}
+
 declare_items!(Counter);
 "#;
 
@@ -447,7 +452,7 @@ declare_items!(Counter);
     fn an_edit_is_placed_by_its_shape() {
         use Tier::{ProcessRestart, Reassemble, Restart};
 
-        let rows: [(&str, Edit, Tier); 29] = [
+        let rows: [(&str, Edit, Tier); 31] = [
             ("a body edit", Edit::Source("+= 1", "+= 2"), Reassemble),
             (
                 "a field added",
@@ -485,6 +490,19 @@ declare_items!(Counter);
             (
                 "the file's inner attribute",
                 Edit::Source("#![allow(dead_code)]", "#![allow(unused)]"),
+                Restart,
+            ),
+            (
+                "a body of a component",
+                Edit::Source(
+                    "tally.get(ctx).to_string()",
+                    "format!(\"{}\", tally.get(ctx))",
+                ),
+                Reassemble,
+            ),
+            (
+                "a state of a component",
+                Edit::Source("ctx.signal(7)", "ctx.signal(8)"),
                 Restart,
             ),
             ("a const fn body", Edit::Source("10\n", "20\n"), Restart),
