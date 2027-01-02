@@ -7,7 +7,9 @@
 //!   `EditContext`'s `textupdate` or a textarea's change makes; pure, built
 //!   for the web and for tests on every host (and with `testing`, for the
 //!   backend conformance table);
-//! - `input`: `WebTextInput`, the window's `TextStoreHost` over the DOM.
+//! - `input`: `WebTextInput`, the window's `TextStoreHost` over the DOM;
+//! - `autofill`: the inputs of the fields a password manager may fill, focused
+//!   or not (ADR-0647).
 
 // Built on every host with `testing` too, for the conformance table's Web
 // rows (`text::conformance`), which reach only the store edits.
@@ -438,7 +440,9 @@ mod input {
     //! and edits the field the input method edits: the host places it and
     //! routes its focus and keys, and the input writes its value from the
     //! store, which takes every edit first. The field gone, or named no more,
-    //! the store moves back to the canvas.
+    //! the store moves back to the canvas. A focused field that the browser may
+    //! fill has an `<input>` of its own in the page (`autofill`), which serves it
+    //! in the same way while the tree is not mirrored.
     //!
     //! [`WebTextInput`] is the window's `TextStoreHost` (ADR-0135): the
     //! presentation names the focused field's store, and the host mirrors that
@@ -758,7 +762,7 @@ mod input {
         editor: Rc<dyn CanvasEditor>,
         accepting: Accepting,
         keys: Rc<dyn CanvasKeys>,
-        /// The semantics host's field, which the store is served through
+        /// The element the page holds for the focused field, which the store is served through
         /// while the host names it.
         field: Rc<FocusedField>,
         /// Whether this browser has `EditContext`, decided when the window

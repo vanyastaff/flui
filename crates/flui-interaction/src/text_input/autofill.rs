@@ -1,5 +1,5 @@
 //! The fields of a presentation that the system may fill, whether or not
-//! one of them has the focus (ADR-0646).
+//! one of them has the focus (ADR-0647).
 //!
 //! A mounted field that says what it may be filled with offers itself
 //! through [`TextInputHandle::offer_autofill`], and leaves as its
@@ -83,15 +83,13 @@ impl AutofillOffers {
         AutofillForm { id, submissions: 0 }
     }
 
-    /// Where `field` was shown as the host was told last.
-    fn shown_before(
-        &self,
-        field: AutofillFieldId,
-    ) -> Option<flui_foundation::geometry::Bounds<f64>> {
-        (self.told.borrow().iter())
-            .flat_map(|form| &form.fields)
-            .find(|known| known.id == field)?
-            .shown
+    /// What the host was told last of `field`, and its form.
+    fn told_of(&self, field: AutofillFieldId) -> Option<(AutofillForm, FillableField)> {
+        let told = self.told.borrow();
+        told.iter().find_map(|form| {
+            let known = form.fields.iter().find(|known| known.id == field)?;
+            Some((form.form, known.clone()))
+        })
     }
 }
 
@@ -165,12 +163,18 @@ impl TextInputOwner {
         let mut forms: Vec<FillableForm> = Vec::new();
         let mut has_formless = false;
         for (id, source) in &sources {
-            let Some(Some((form, field))) =
-                calls.run_parking(&self.gate, || self.fillable(*id, &**source))
-            else {
-                continue;
-            };
-            has_formless |= form.is_none();
+            let (form, field) =
+                match calls.run_parking(&self.gate, || self.fillable(*id, &**source)) {
+                    Some(Some(shown)) => shown,
+                    Some(None) => continue,
+                    // The application's code behind it failed: the host keeps
+                    // what it was told.
+                    None => match self.autofill.told_of(*id) {
+                        Some((form, field)) => (Some(form), field),
+                        None => continue,
+                    },
+                };
+            has_formless |= form.is_none_or(|form| Some(form.id) == self.autofill.formless.get());
             let form = form.unwrap_or_else(|| self.autofill.formless());
             match forms.iter_mut().find(|known| known.form.id == form.id) {
                 Some(known) => known.fields.push(field),
@@ -220,7 +224,7 @@ impl TextInputOwner {
         let shown = match store.read_now(|session| session.visible_bounds()) {
             Ok(shown) => shown.ok().flatten(),
             // The store is busy: the field stands where it stood.
-            Err(_) => self.autofill.shown_before(id),
+            Err(_) => (self.autofill.told_of(id)).and_then(|(_, field)| field.shown),
         };
         let field = FillableField {
             id,

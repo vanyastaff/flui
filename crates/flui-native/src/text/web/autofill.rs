@@ -1,4 +1,4 @@
-//! The page's side of autofill (ADR-0646): a real `<form>` with one real
+//! The page's side of autofill (ADR-0647): a real `<form>` with one real
 //! `<input>` for each field of the window that the browser, or a password
 //! manager in it, may fill.
 //!

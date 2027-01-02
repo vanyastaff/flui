@@ -1,4 +1,4 @@
-//! The fields a password manager may fill, as the page holds them (ADR-0646):
+//! The fields a password manager may fill, as the page holds them (ADR-0647):
 //! real inputs of a real form over the canvas, whatever has the focus.
 
 use std::cell::{Cell, RefCell};

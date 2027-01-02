@@ -1,6 +1,6 @@
 //! What a field that the system may fill offers it
 //! ([`TextInputOptions::autofill`](flui_platform::text::store::TextInputOptions::autofill)),
-//! whether or not it has the focus (ADR-0646).
+//! whether or not it has the focus (ADR-0647).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -32,7 +32,8 @@ impl AutofillSource for FillableEditableText {
     }
 
     fn text(&self) -> String {
-        self.controller.borrow().clone().text().to_string()
+        let controller = self.controller.borrow().clone();
+        controller.text()
     }
 
     fn takes_edits(&self) -> bool {

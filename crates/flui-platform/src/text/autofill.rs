@@ -1,5 +1,5 @@
 //! The fields a window shows that the system may fill from what it saved,
-//! and the host that hands them to it (ADR-0646).
+//! and the host that hands them to it (ADR-0647).
 //!
 //! An input method serves the focused field; a password manager fills a
 //! user name and a password at once, and offers to save both once the form

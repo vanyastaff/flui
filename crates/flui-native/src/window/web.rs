@@ -2504,7 +2504,8 @@ pub(crate) struct EditorSlot {
 }
 
 impl EditorSlot {
-    /// `editor` is now part of the canvas's focus area; `None` when none is.
+    /// `editor` and every element in it are now part of the canvas's focus
+    /// area; `None` when none is.
     pub(crate) fn set(&self, editor: Option<&web_sys::HtmlElement>) {
         let editor = editor.map_or(JsValue::NULL, |editor| JsValue::from(editor.clone()));
         set_canvas_editor(&self.canvas, &self.token, &editor);

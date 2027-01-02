@@ -207,7 +207,8 @@ pub(crate) trait CanvasFocus {
 /// Where a canvas's text input keeps its editor ([`CanvasRef::editor`]): the
 /// canvas's focus area, as the window follows it.
 pub(crate) trait CanvasEditor {
-    /// `editor` is now part of the canvas's focus area; `None` when none is.
+    /// `editor` and every element in it are now part of the canvas's focus
+    /// area; `None` when none is.
     fn set(&self, editor: Option<&web_sys::HtmlElement>);
 
     /// `host`, the semantics host, and every element in it are now part of
@@ -235,7 +236,8 @@ pub(crate) const EDITOR_FONT_SIZE: &str = "16px";
 /// the order holds whichever of them adds its element first.
 #[derive(Clone)]
 pub(crate) struct HostSlots {
-    /// `flui-text-input`: the hidden editor while one serves a field.
+    /// `flui-text-input`: the hidden editor, and the inputs of the fields the
+    /// browser may fill.
     pub(crate) text_input: web_sys::HtmlElement,
     /// `flui-semantics`, last: the accessibility placeholder, then the
     /// semantics host in its place.

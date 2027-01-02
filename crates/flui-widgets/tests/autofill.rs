@@ -148,7 +148,7 @@ fn a_saved_form_is_told_as_sent_and_a_removed_one_as_gone() {
 
     t.replace_root(SizedBox::new(10.0, 10.0));
     t.pump();
-    assert!(autofill.forms().is_empty());
+    assert_eq!(autofill.forms(), []);
 
     t.replace_root(page.page());
     t.pump();
