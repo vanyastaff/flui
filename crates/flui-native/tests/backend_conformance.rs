@@ -1298,7 +1298,7 @@ struct Headless {
     assembly: SharedAssembly,
     _owner: OwnerPlatform,
     window: Rc<dyn HostWindow>,
-    handler: std::rc::Rc<flui_testing::window_handler::RecordingWindowHandler>,
+    handler: std::rc::Rc<flui_platform::testing::RecordingWindowHandler>,
     capabilities: InputCapabilities,
 }
 
@@ -1313,7 +1313,7 @@ impl Headless {
             }))
             .expect("headless owner");
         let owner: OwnerPlatform = saved.borrow_mut().take().expect("started owner");
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = owner
             .open_window(WindowOptions::default(), handler.clone())
             .expect("open")
@@ -1384,7 +1384,7 @@ impl BackendUnderTest for Headless {
             .take_calls()
             .into_iter()
             .filter_map(|call| match call {
-                flui_testing::window_handler::HandlerCall::Input(input) => {
+                flui_platform::testing::HandlerCall::Input(input) => {
                     Some(HostInput::Platform(input))
                 }
                 _ => None,
@@ -1428,7 +1428,7 @@ struct Win32Window {
 impl Win32Window {
     fn new() -> Self {
         let platform = flui_native::WindowsPlatform::try_new().expect("native Windows platform");
-        let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+        let handler = flui_platform::testing::RecordingWindowHandler::new();
         let window = platform
             .open_window(WindowOptions::default(), handler.clone())
             .expect("a Win32 window");
@@ -1966,7 +1966,7 @@ pub(crate) fn wayland_window_conforms() {
         return;
     }
     let platform = flui_native::WaylandPlatform::try_new().expect("the compositor answers");
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), handler.clone())
         .expect("a Wayland window");

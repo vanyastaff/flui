@@ -12,8 +12,8 @@ use flui_native::{HostWindow, Platform as _, WaylandPlatform};
 use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, Resolver,
 };
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{ClipboardRead, WindowOptions};
-use flui_testing::window_handler::RecordingWindowHandler;
 
 /// How long a step may take before the case fails.
 pub(crate) const STEP: Duration = Duration::from_secs(10);

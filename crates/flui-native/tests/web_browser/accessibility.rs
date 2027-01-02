@@ -9,9 +9,9 @@ use std::sync::Arc;
 use accesskit::{Action, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use flui_native::{HostWindow, Platform, WebPlatform};
 use flui_platform::WindowOptions;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_semantics::platform::PlatformAccessibility;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 

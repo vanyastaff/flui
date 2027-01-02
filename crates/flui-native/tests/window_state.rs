@@ -531,7 +531,7 @@ fn invalid_geometry_is_refused_before_the_host() {
 /// handler before `closed`.
 #[test]
 fn a_bad_report_keeps_the_geometry_and_publishes_the_rest() {
-    use flui_testing::window_handler::HandlerCall;
+    use flui_platform::testing::HandlerCall;
 
     let platform = HeadlessPlatform::new();
     let opened = open(&platform);
@@ -871,7 +871,7 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
     let window: Rc<dyn HostWindow> = platform
         .open_window(
             options,
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let state = window.state();

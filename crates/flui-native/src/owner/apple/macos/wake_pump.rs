@@ -504,8 +504,8 @@ mod tests {
     fn a_frame_of_a_pump_window_lets_the_deadline_be_delivered_again() {
         use std::sync::atomic::AtomicUsize;
 
+        use flui_platform::testing::RecordingWindowHandler;
         use flui_platform::{EventTime, FrameRequest};
-        use flui_testing::window_handler::RecordingWindowHandler;
 
         let app = Rc::new(AppDelivery::new());
         let wakes = Arc::new(AtomicUsize::new(0));

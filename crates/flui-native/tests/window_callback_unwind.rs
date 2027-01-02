@@ -14,8 +14,8 @@ use std::{
 use flui_foundation::testing::child;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform as _};
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{CloseDecision, WindowCommand, WindowOptions};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// A headless window delivering to `handler`, and its platform.
 fn open(handler: &Rc<RecordingWindowHandler>) -> (HeadlessPlatform, Rc<dyn HostWindow>) {

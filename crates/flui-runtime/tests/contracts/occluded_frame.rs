@@ -52,7 +52,7 @@ impl Covering {
         let window = flui_native::headless_platform()
             .open_window(
                 flui_platform::WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("headless window");
         let headless = headless(&window);

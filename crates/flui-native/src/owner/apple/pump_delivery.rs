@@ -54,8 +54,8 @@ mod tests {
     use std::rc::Rc;
 
     use flui_platform::input::capabilities::InputCapabilities;
+    use flui_platform::testing::RecordingWindowHandler;
     use flui_platform::{DispatchEventResult, EventTime, FrameRequest, ImeEvent, PlatformInput};
-    use flui_testing::window_handler::RecordingWindowHandler;
 
     use super::window_delivery;
     use crate::owner::wake_deadline::FrameCount;

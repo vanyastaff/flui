@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_native::WindowOpen;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{FrameRequestOutcome, WindowOptions};
-use flui_testing::window_handler::RecordingWindowHandler;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 

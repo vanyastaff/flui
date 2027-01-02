@@ -551,10 +551,8 @@ fn in_the_plane(transform: &Matrix4) -> Matrix3x2 {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Matrix4;
-    use flui_platform::{CompositionSurface, WindowOptions};
-    use flui_testing::{
-        window_commands::AdmitAndApply as _, window_handler::RecordingWindowHandler,
-    };
+    use flui_platform::{CompositionSurface, WindowOptions, testing::RecordingWindowHandler};
+    use flui_testing::window_commands::AdmitAndApply as _;
 
     use crate::platform::Platform as _;
 

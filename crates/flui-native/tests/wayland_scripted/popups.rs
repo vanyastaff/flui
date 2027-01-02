@@ -18,6 +18,7 @@ use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
     PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::text::store::TextStore;
 use flui_platform::{
     CloseDecision, DragDropEvent, PlatformInput, WindowCapability, WindowCommand, WindowExtent,
@@ -25,7 +26,6 @@ use flui_platform::{
 };
 use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::cases::{Session, apply};
 

@@ -128,7 +128,7 @@
 //! use flui_native::headless_platform;
 //! use flui_platform::{WindowExtent, WindowOptions};
 //! use flui_foundation::geometry::Size;
-//! use flui_testing::window_handler::RecordingWindowHandler;
+//! use flui_platform::testing::RecordingWindowHandler;
 //!
 //! fn test_window_creation() {
 //!     let platform = headless_platform();

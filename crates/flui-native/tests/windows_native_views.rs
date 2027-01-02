@@ -30,9 +30,9 @@ use flui_platform::native_view::{
 use flui_platform::popup::{
     PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};

@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform as _};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{
     DispatchEventResult, ImeEvent, PlatformInput, SurfaceTarget, WindowCommand, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::RecordingWindowHandler;
 
 /// Asks its target to keep the native window when dropped: what the
 /// renderer a window's handler owns does when its raster thread did not

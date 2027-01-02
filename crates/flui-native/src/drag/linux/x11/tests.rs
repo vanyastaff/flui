@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use flui_foundation::geometry::{DevicePixelRatio, Point};
 use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragTerms, ProcessNonce,
 };
@@ -29,7 +30,6 @@ use flui_platform::transfer::{
     TransferPayload, TransferRequest,
 };
 use flui_platform::{DispatchEventResult, DragDropEvent, PlatformInput, WindowId};
-use flui_testing::window_handler::RecordingWindowHandler;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _,

@@ -177,7 +177,7 @@ fn created(hwnd: HWND) -> CreatedWindow {
         client_size: (0, 0),
         scale: super::WindowScale::unscaled(),
         delivery: Rc::new(crate::owner::window_delivery::WindowDelivery::new(
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
             flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
         )),
         app_hooks: Rc::new(RefCell::new(super::AppHooks::new(

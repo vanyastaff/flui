@@ -134,7 +134,7 @@ mod narrowing {
         let window = flui_native::headless_platform()
             .open_window(
                 hidden(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("a headless window opens");
         let window: &dyn HostWindow = window.as_ref();
@@ -174,7 +174,7 @@ mod narrowing {
                         .theme(WindowsTheme::Dark),
                 ),
             ),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("a Win32 window opens");
         let win32 = window.win32().expect("a Win32 window narrows to its view");

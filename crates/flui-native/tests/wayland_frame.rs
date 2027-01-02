@@ -32,11 +32,11 @@ mod cases {
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::input::pointer::PointerEvent;
     use flui_platform::input::regions::{InputRegion, InputRegionKind};
+    use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
     use flui_platform::{
         AppTitleBar, PlatformInput, WindowCommand, WindowFrame, WindowMode, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{
         BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, ImageFormat,

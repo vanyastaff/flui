@@ -38,6 +38,7 @@ mod cases {
     use flui_foundation::testing::capability::Capability;
     use flui_foundation::{RenderId, SemanticsId, TextDirection};
     use flui_native::{HostWindow, Platform, WaylandPlatform, X11Platform};
+    use flui_platform::testing::RecordingWindowHandler;
     use flui_platform::{WindowCommand, WindowOptions};
     use flui_semantics::{
         Announcements, LiveSetting, NumericRange, SemanticsAction, SemanticsConfiguration,
@@ -45,7 +46,6 @@ mod cases {
         TextRun, TextRunParts, Toggled, TreeUpdate, Urgency,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::RecordingWindowHandler;
     use futures_lite::future::block_on;
     use x11rb::rust_connection::RustConnection;
 

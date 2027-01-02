@@ -31,8 +31,8 @@ use flui_platform::menu::{
     BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuEntryId, MenuKey,
     MenuTable,
 };
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{Launch, WindowCommand, WindowOptions};
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};

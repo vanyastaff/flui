@@ -8,8 +8,8 @@
 //! reaction runs, so a reaction that panics is still on the record.
 //!
 //! ```
+//! use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 //! use flui_platform::{CloseDecision, WindowHandler};
-//! use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 //!
 //! let handler = RecordingWindowHandler::new();
 //! handler.react_to_close_request(|| CloseDecision::KeepOpen);
@@ -25,13 +25,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::{NativeViewId, PopupId, PressId};
-use flui_platform::menu::{MenuBarEvent, MenuEntryId};
-use flui_platform::native_view::NativeViewEvent;
-use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
-use flui_platform::transfer::drag::OsDragRequest;
-use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
-    SurfaceChange, WindowHandler,
+
+use crate::menu::{MenuBarEvent, MenuEntryId};
+use crate::native_view::NativeViewEvent;
+use crate::popup::{PopupEvent, PopupSurfaceChange};
+use crate::transfer::drag::OsDragRequest;
+use crate::{
+    BackGestureEvent, CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome,
+    PlatformInput, SurfaceChange, WindowHandler,
 };
 
 /// One call a [`RecordingWindowHandler`] received.
@@ -69,7 +70,7 @@ pub enum HandlerCall {
     /// [`WindowHandler::location_requested`], with the target location.
     LocationRequested(String),
     /// [`WindowHandler::back_gesture`], with the gesture event.
-    BackGesture(flui_platform::BackGestureEvent),
+    BackGesture(BackGestureEvent),
 }
 
 impl HandlerCall {
@@ -128,7 +129,7 @@ struct Reactions {
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
     back_requested: Option<Reaction<(), ()>>,
     location_requested: Option<Reaction<String, ()>>,
-    back_gesture: Option<Reaction<flui_platform::BackGestureEvent, ()>>,
+    back_gesture: Option<Reaction<BackGestureEvent, ()>>,
     popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
     popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
@@ -182,7 +183,21 @@ impl RecordingWindowHandler {
             .iter()
             .filter_map(|call| match call {
                 HandlerCall::Input(input) => Some(input.clone()),
-                _ => None,
+                HandlerCall::PopupInput(_, _)
+                | HandlerCall::StateChanged
+                | HandlerCall::FrameRequested(_)
+                | HandlerCall::CloseRequested
+                | HandlerCall::Closed
+                | HandlerCall::SurfaceChanged(_)
+                | HandlerCall::Popup(_, _)
+                | HandlerCall::NativeView(_, _)
+                | HandlerCall::PopupSurfaceChanged(_, _)
+                | HandlerCall::MenuBar(_)
+                | HandlerCall::MenuEntryAsked(_)
+                | HandlerCall::Lift(_)
+                | HandlerCall::BackRequested
+                | HandlerCall::LocationRequested(_)
+                | HandlerCall::BackGesture(_) => None,
             })
             .collect()
     }
@@ -266,10 +281,7 @@ impl RecordingWindowHandler {
     }
 
     /// Run `reaction` on each later predictive-back gesture event.
-    pub fn react_to_back_gesture(
-        &self,
-        reaction: impl Fn(flui_platform::BackGestureEvent) + 'static,
-    ) {
+    pub fn react_to_back_gesture(&self, reaction: impl Fn(BackGestureEvent) + 'static) {
         self.reactions.borrow_mut().back_gesture = Some(Rc::new(reaction));
     }
 
@@ -427,7 +439,7 @@ impl WindowHandler for RecordingWindowHandler {
         }
     }
 
-    fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
+    fn back_gesture(&self, event: BackGestureEvent) {
         if let Some(reaction) = self.record(HandlerCall::BackGesture(event), |reactions| {
             &reactions.back_gesture
         }) {

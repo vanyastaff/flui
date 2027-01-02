@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flui_platform::WindowOptions;
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,

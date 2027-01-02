@@ -1053,7 +1053,7 @@ fn a_window_offers_its_text_services_as_its_host() {
                 .title("flui window host")
                 .size(extent(200.0, 80.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let win32 = (&*window as &dyn std::any::Any)
@@ -1160,7 +1160,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
                 .title("flui moved field")
                 .size(extent(200.0, 80.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let win32 = (&*window as &dyn std::any::Any)
@@ -1278,7 +1278,7 @@ fn a_rescaled_window_answers_layout_at_its_new_scale() {
                 .title("flui rescaled field")
                 .size(extent(200.0, 80.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let hwnd = (&*window as &dyn std::any::Any)
@@ -1323,7 +1323,7 @@ fn the_text_services_answer_a_completion_for_its_store() {
                 .title("flui text services")
                 .size(extent(200.0, 80.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let hwnd = (&*window as &dyn std::any::Any)
@@ -1601,7 +1601,7 @@ fn a_panicking_activation_diagnostic_orphans_no_window() {
                     .title(TITLE)
                     .size(extent(200.0, 80.0))
                     .visible(false),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
         })
     });
@@ -1648,7 +1648,7 @@ fn a_window_destroyed_during_activation_fails_the_open() {
             .title("flui destroyed during activation")
             .size(extent(200.0, 80.0))
             .visible(false),
-        flui_testing::window_handler::RecordingWindowHandler::new(),
+        flui_platform::testing::RecordingWindowHandler::new(),
     );
     super::super::BEFORE_TSF_ACTIVATION.set(None);
     assert!(
@@ -1702,7 +1702,7 @@ fn a_window_dropped_after_its_platform_retires_tsf_inside_com() {
                 .title("flui outlives its platform")
                 .size(extent(200.0, 80.0))
                 .visible(false),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window");
     let hwnd = (&*window as &dyn std::any::Any)

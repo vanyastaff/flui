@@ -16,7 +16,7 @@ fn an_absent_window_position_opens_no_window_on_this_platform() {
         &(),
         &Rc::new(()),
         WindowOptions::default(),
-        flui_testing::window_handler::RecordingWindowHandler::new(),
+        flui_platform::testing::RecordingWindowHandler::new(),
     );
     match opened {
         Err(OpenWindowError::Unsupported(absent)) => {

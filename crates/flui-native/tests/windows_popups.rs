@@ -22,9 +22,9 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupPlacement,
     PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions, WindowPosition};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;

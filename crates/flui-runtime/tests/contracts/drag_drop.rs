@@ -21,6 +21,7 @@ use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlat
 use flui_native::{HostWindow, Platform};
 use flui_objects::RenderMetadata;
 use flui_platform::WindowOptions;
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::transfer::{
     DropFeedback, TransferActions, TransferFormat, TransferLimits, TransferPayload,
@@ -29,7 +30,6 @@ use flui_platform::{
     DispatchEventResult, PlatformInput, PlatformWindow, Unsupported, UnsupportedReason,
     WindowExecutionState,
 };
-use flui_testing::window_handler::RecordingWindowHandler;
 
 /// A drag the OS cannot take: the window has no drag source.
 const NO_OS_DRAG: DragError =

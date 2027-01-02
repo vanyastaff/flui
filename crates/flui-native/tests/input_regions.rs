@@ -39,7 +39,7 @@ fn started(platform: HeadlessPlatform) -> OwnerPlatform {
 
 fn open(
     owner: &OwnerPlatform,
-    handler: &std::rc::Rc<flui_testing::window_handler::RecordingWindowHandler>,
+    handler: &std::rc::Rc<flui_platform::testing::RecordingWindowHandler>,
 ) -> Rc<dyn HostWindow> {
     owner
         .open_window(WindowOptions::default(), handler.clone())
@@ -64,7 +64,7 @@ fn device(left: i32, top: i32, right: i32, bottom: i32) -> DeviceInputRegion {
 #[test]
 fn headless_reports_input_regions_and_sends_only_changes() {
     let owner = owner();
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let capabilities = Arc::new(CrossThreadMutex::new(None));
     let seen = Arc::clone(&capabilities);
     handler.react_to_input(move |input| {
@@ -109,7 +109,7 @@ fn headless_drops_the_kinds_its_os_does_not_honour() {
             .window_move(Availability::Native)
             .build(),
     );
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = open(&owner, &handler);
     let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 20.0);
     window
@@ -134,7 +134,7 @@ fn headless_drops_the_kinds_its_os_does_not_honour() {
 #[test]
 fn headless_without_any_kind_refuses_input_regions() {
     let owner = owner_honouring(InputCapabilities::UNAVAILABLE);
-    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+    let handler = flui_platform::testing::RecordingWindowHandler::new();
     let window = open(&owner, &handler);
     let refused = window
         .set_input_regions(&[InputRegion::new(

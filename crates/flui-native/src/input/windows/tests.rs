@@ -33,7 +33,7 @@ fn open(platform: &WindowsPlatform, title: &str) -> Rc<dyn HostWindow> {
             WindowOptions::default()
                 .title(title)
                 .size(extent(160.0, 120.0)),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("window")
 }
@@ -157,7 +157,7 @@ fn the_input_takes_only_the_applications_caption_buttons_and_ends_their_hover() 
                     .size(extent(160.0, 120.0))
                     .visible(false)
                     .frame(frame),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("window")
     };

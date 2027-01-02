@@ -13,10 +13,10 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{
     PlatformInput, WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
-use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplicationDidResignActiveNotification, NSEvent, NSEventModifierFlags, NSEventType,

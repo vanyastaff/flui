@@ -16,8 +16,8 @@ use flui_platform::native_view::{
     FocusSide, MountedNativeView, NativeViewCommand, NativeViewEvent, NativeViewMount,
     NativeViewPlacement, NativeViewSource, NativeViewsOfFrame,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{WindowCommand, WindowMaterial};
-use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadOnly as _, msg_send};

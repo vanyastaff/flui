@@ -75,7 +75,7 @@ fn an_idle_presentation_speaks_an_announcement() {
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("headless window");
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -214,7 +214,7 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
     let window = flui_native::headless_platform()
         .open_window(
             flui_platform::WindowOptions::default(),
-            flui_testing::window_handler::RecordingWindowHandler::new(),
+            flui_platform::testing::RecordingWindowHandler::new(),
         )
         .expect("headless window");
     let mut runtime = UiRuntime::try_new(
@@ -300,7 +300,7 @@ fn a_frame_nobody_saw_is_still_told_to_assistive_technology() {
         let window = flui_native::headless_platform()
             .open_window(
                 flui_platform::WindowOptions::default(),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("headless window");
         let mut runtime = UiRuntime::try_new(

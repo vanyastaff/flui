@@ -612,7 +612,7 @@ mod tests {
                 WindowOptions::default()
                     .title("flui haptics")
                     .size(extent(160.0, 120.0)),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                flui_platform::testing::RecordingWindowHandler::new(),
             )
             .expect("window");
         let haptics = window.haptics().expect("a Win32 window has an actuator");
@@ -663,7 +663,7 @@ mod tests {
                     WindowOptions::default()
                         .title(title)
                         .size(extent(160.0, 120.0)),
-                    flui_testing::window_handler::RecordingWindowHandler::new(),
+                    flui_platform::testing::RecordingWindowHandler::new(),
                 )
                 .expect("window")
         };

@@ -12,9 +12,9 @@ use flui_platform::native_view::{
     FocusSide, MountedNativeView, NativeViewCommand, NativeViewError, NativeViewEvent,
     NativeViewMount, NativeViewPlacement, NativeViewSource, NativeViewsOfFrame,
 };
+use flui_platform::testing::HandlerCall;
 use flui_platform::{Cursor, CursorIcon, PlatformInput, WindowCommand};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 

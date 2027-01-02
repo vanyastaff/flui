@@ -16,13 +16,13 @@ use flui_foundation::{FrameLatency, FrameStamp, PresentedMode};
 use flui_native::testing::app::with_log;
 use flui_native::testing::x11::run_for;
 use flui_native::{HostWindow, Platform as _, PlatformProxy, X11Platform};
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{
     CapabilityAbsence, EventTime, FramePresented, NewSwapChain, SettledFrames, SwapChainStatistics,
     WindowCapability, WindowCommand, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::fixture_frame;
-use flui_testing::window_handler::RecordingWindowHandler;
 use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;

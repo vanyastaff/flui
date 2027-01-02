@@ -3235,9 +3235,7 @@ impl WindowFixture for Win32Fixture {
                 .into_iter()
                 .rev()
                 .find_map(|call| match call {
-                    flui_testing::window_handler::HandlerCall::FrameRequested(request) => {
-                        Some(request)
-                    }
+                    flui_platform::testing::HandlerCall::FrameRequested(request) => Some(request),
                     _ => None,
                 });
         if let Some(request) = request {

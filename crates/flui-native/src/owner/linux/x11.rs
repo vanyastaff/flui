@@ -1778,7 +1778,7 @@ mod tests {
         platform: &crate::X11Platform,
     ) -> (std::rc::Rc<dyn crate::host_window::HostWindow>, u32) {
         use flui_platform::WindowOptions;
-        use flui_testing::window_handler::RecordingWindowHandler;
+        use flui_platform::testing::RecordingWindowHandler;
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
         use crate::platform::Platform as _;
@@ -1938,9 +1938,9 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::{Rc, Weak};
 
+        use flui_platform::testing::RecordingWindowHandler;
         use flui_platform::{WindowCommand, WindowOptions};
         use flui_testing::window_commands::AdmitAndApply as _;
-        use flui_testing::window_handler::RecordingWindowHandler;
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
         use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 

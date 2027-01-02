@@ -20,9 +20,9 @@ use flui_platform::input::pointer::{
     PenTool, PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
     PointerPress, PointerSample, PointerSource,
 };
+use flui_platform::testing::RecordingWindowHandler;
 use flui_platform::{DispatchEventResult, PlatformInput};
 use flui_platform::{EventTime, ImeEvent};
-use flui_testing::window_handler::RecordingWindowHandler;
 
 const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
 

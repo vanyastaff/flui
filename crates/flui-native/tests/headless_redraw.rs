@@ -11,9 +11,9 @@ use std::thread::{self, ThreadId};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{HeadlessHostWindow, HeadlessOwnerTurns, HeadlessPlatform};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _};
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::{EventTime, FramePresented, WindowOptions};
 use flui_testing::window_conformance::fixture_frame as frame;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 struct Session {
     owner: OwnerPlatform,

@@ -24,6 +24,7 @@ use flui_native::testing::{
 };
 use flui_platform::CloseDecision;
 use flui_platform::input::keyboard::KeyEvent;
+use flui_platform::testing::{HandlerCall, RecordingWindowHandler};
 use flui_platform::text::store::TextStore;
 use flui_platform::{
     CapabilityAbsence, DisplayId, DisplayKey, DisplayParts, DisplayRegistry, Headroom, ImeEvent,
@@ -32,7 +33,6 @@ use flui_platform::{
 };
 use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// The checked-in recordings of the streams beside a registry's.
 pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [

@@ -1237,7 +1237,7 @@ pub mod linux {
                     );
                 }
                 if scheme {
-                    let handler = flui_testing::window_handler::RecordingWindowHandler::new();
+                    let handler = flui_platform::testing::RecordingWindowHandler::new();
                     let window = owner
                         .open_window(
                             flui_platform::WindowOptions::default().visible(false),
