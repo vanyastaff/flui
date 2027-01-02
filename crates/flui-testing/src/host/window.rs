@@ -6,7 +6,7 @@ use super::HeadlessHost;
 #[cfg(doc)]
 use super::WindowSystemMismatch;
 #[cfg(doc)]
-use crate::text_store_host::RecordingTextStoreHost;
+use flui_platform::testing::RecordingTextStoreHost;
 #[cfg(doc)]
 use flui_runtime::owner_turn::CloseRequestRouter;
 

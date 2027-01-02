@@ -112,7 +112,6 @@ pub mod portal_exports;
 pub mod recording;
 pub mod replay;
 pub mod scenario;
-pub mod text_store_host;
 #[cfg(feature = "conformance")]
 pub mod text_store_kit;
 pub mod window_commands;

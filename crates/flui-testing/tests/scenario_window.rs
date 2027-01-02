@@ -1465,8 +1465,8 @@ fn an_identifier_on_a_lifted_and_a_published_node_blames_the_lifted_one_alone() 
 #[test]
 fn text_services_edit_the_focused_field_through_its_store() {
     use flui_interaction::focus::FocusNode;
+    use flui_platform::testing::StoreHostCall;
     use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming, SelectionUi};
-    use flui_testing::text_store_host::StoreHostCall;
     use flui_widgets::{EditableText, Semantics, TextEditingController};
 
     let controller = TextEditingController::with_text("a");
