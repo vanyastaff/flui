@@ -280,18 +280,23 @@ impl PipelineOwner {
         expanded: &[HitTestEntry],
         candidate: RenderId,
     ) -> bool {
-        let on_expanded = |target: RenderId| expanded.iter().any(|entry| entry.target == target);
-        let visual_target_elsewhere = visual
-            .iter()
-            .any(|entry| entry.pointer_target.is_some() && !on_expanded(entry.target));
-        if visual_target_elsewhere {
-            return false;
+        let mut expanded_ids: smallvec::SmallVec<[RenderId; 16]> =
+            expanded.iter().map(|entry| entry.target).collect();
+        expanded_ids.sort_unstable();
+        let mut candidate_layer = None;
+        for entry in visual {
+            if expanded_ids.binary_search(&entry.target).is_ok() {
+                continue;
+            }
+            if entry.pointer_target.is_some() {
+                return false;
+            }
+            let layer = *candidate_layer.get_or_insert_with(|| self.hit_layer(candidate));
+            if self.hit_layer(entry.target) != layer {
+                return false;
+            }
         }
-        let layer = self.hit_layer(candidate);
-        visual
-            .iter()
-            .filter(|entry| !on_expanded(entry.target))
-            .all(|entry| self.hit_layer(entry.target) == layer)
+        true
     }
 
     /// The composited layer `id` paints into: the nearest repaint boundary at
