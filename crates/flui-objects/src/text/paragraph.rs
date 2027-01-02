@@ -75,7 +75,7 @@ use crate::text::inline_children::{
 use crate::text::live_color::LiveColor;
 use crate::text::runs::text_block;
 
-use interaction::Interaction;
+use interaction::{Interaction, SelectableParagraph};
 use links::{Ambient, Cuts, ShownGlyphs, SpanRuns, has_words};
 
 /// How assistive technology reads a paragraph.
@@ -182,6 +182,16 @@ impl RenderParagraph {
         self
     }
 
+    fn clear_selectable_run_ranges(&mut self) {
+        if let Some(selectable) = self
+            .interaction
+            .as_deref_mut()
+            .and_then(|i| i.selectable.as_deref_mut())
+        {
+            *selectable.last_run_ranges.get_mut() = None;
+        }
+    }
+
     /// Replaces the link routes. Hit testing reads them live; the
     /// accessible link nodes and the links' input regions change only when a
     /// route reaches a different registration.
@@ -196,6 +206,7 @@ impl RenderParagraph {
                 .all(|(new, old)| new.same_registration(old));
         if !(unchanged && routes.is_empty()) {
             self.interaction_mut().link_routes = routes;
+            self.clear_selectable_run_ranges();
         }
         if unchanged {
             flui_rendering::RenderUpdateImpact::NONE
@@ -221,16 +232,16 @@ impl RenderParagraph {
         &mut self,
         anchor: Option<SemanticsAnchor>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.interaction().selectable == anchor {
+        if self.selectable() == anchor.as_ref() {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.interaction_mut().selectable = anchor;
+        self.interaction_mut().selectable = anchor.map(|a| Box::new(SelectableParagraph::new(a)));
         flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// The anchor the text is selectable under, if it is.
     pub fn selectable(&self) -> Option<&SemanticsAnchor> {
-        self.interaction().selectable.as_ref()
+        self.interaction().selectable.as_deref().map(|s| &s.anchor)
     }
 
     /// Highlights `selection`, bytes of the text, behind its glyphs, or no
@@ -753,6 +764,7 @@ impl RenderParagraph {
         if runs != self.interaction().runs {
             self.interaction_mut().runs = runs;
         }
+        self.clear_selectable_run_ranges();
         self.plain_text.take();
         let mut impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
         if semantics_changed {
@@ -815,6 +827,7 @@ impl RenderParagraph {
         if invalidation == Invalidation::None {
             return impact;
         }
+        self.clear_selectable_run_ranges();
         self.leaders_moved();
         if self.interaction().runs.link_count() > 0 || self.embeds_children() {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
@@ -1204,6 +1217,7 @@ impl RenderBox for RenderParagraph {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> RenderResult<Size> {
+        self.clear_selectable_run_ranges();
         self.inline_parts.begin();
         let constraints = *ctx.constraints();
         let of_child = child_constraints(constraints.max_width);
@@ -1488,9 +1502,18 @@ impl RenderBox for RenderParagraph {
         if !is_in_parts || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
-        let run_ranges: Vec<std::ops::Range<usize>> = self
-            .selectable_runs()
-            .map_or_default(|content| content.runs().map(|run| run.byte_range()).collect());
+        let run_ranges: Vec<std::ops::Range<usize>> = match interaction.selectable.as_deref() {
+            Some(selectable) => selectable
+                .last_run_ranges
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| {
+                    self.selectable_runs().map_or_default(|content| {
+                        content.runs().map(|run| run.byte_range()).collect()
+                    })
+                }),
+            None => Vec::new(),
+        };
         let regions = interaction.runs.semantics_regions(
             &self.shown_glyphs(size),
             &interaction.link_routes,
@@ -1534,7 +1557,7 @@ impl RenderBox for RenderParagraph {
         let reading = self.reading();
         match (reading, self.painter.text()) {
             (Reading::Label, Some(span)) => {
-                config.set_label(span.to_semantics_text());
+                config.set_shared_label(span.to_semantics_shared_text());
                 if let Some(language) = self.language_of_words() {
                     config.set_words_language(language.to_string());
                 }
@@ -1551,10 +1574,17 @@ impl RenderBox for RenderParagraph {
         // span's accessibility override), it is a merge boundary instead, so
         // each region keeps its own node and reading and holds the runs in
         // its bytes (`semantics_regions`). Either way it names its anchor.
-        if let Some(anchor) = &self.interaction().selectable {
-            config.add_anchor(anchor.clone());
+        if let Some(selectable) = self.interaction().selectable.as_deref() {
+            config.add_anchor(selectable.anchor.clone());
             config.set_semantics_boundary(true);
-            if let Some(content) = self.selectable_runs() {
+            let content = self.selectable_runs();
+            if reading == Reading::Regions {
+                let ranges = content
+                    .as_ref()
+                    .map_or_default(|c| c.runs().map(|run| run.byte_range()).collect());
+                *selectable.last_run_ranges.borrow_mut() = Some(ranges);
+            }
+            if let Some(content) = content {
                 if reading == Reading::Regions {
                     // Kept out of an outer merge without merging its link
                     // regions into it (ADR-0282).
