@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use flui_foundation::panic::CaughtPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_layer::{TextureRegistry, TextureUpdates};
+use flui_layer::{SurfaceAccess, TextureRegistry, TextureUpdates};
+use flui_painting::paint::{Image, TextureId};
 use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
+use smallvec::SmallVec;
 
 use crate::frame::{EmbeddedFrame, FrameLink};
 use crate::wake::LoopWake;
@@ -231,7 +233,7 @@ impl LentTextures {
     fn take(&self, ticket: u64, all: bool) -> TextureUpdates {
         // What the newer images replace is dropped once the lock is let go: a surface may be the
         // application's to release.
-        let (_replaced, given) = {
+        let (_replaced_frames, _replaced_surfaces, given) = {
             // Held over the registry's too, so that no other painter takes an image between the
             // two and has an older one kept over it.
             let mut kept = self.kept.lock();
@@ -240,18 +242,80 @@ impl LentTextures {
             }
             kept.given_to = ticket;
             let newer = self.registry.take_updates();
-            if newer.is_empty() && !all {
-                return newer;
+            if newer.is_empty() {
+                return if all { shared(&kept.updates) } else { newer };
             }
             let kept = &mut kept.updates;
-            let replaced = shared(kept);
-            let changed = shared(&newer);
-            kept.merge(newer);
-            kept.retired.clear();
-            let given = if all { shared(kept) } else { changed };
-            (replaced, given)
+            let mut replaced_frames = SmallVec::<[Image; 2]>::new();
+            let mut replaced_surfaces = SmallVec::<[SurfaceAccess; 2]>::new();
+            take_displaced(kept, &newer, &mut replaced_frames, &mut replaced_surfaces);
+            let given = if all {
+                kept.frames.extend(newer.frames);
+                kept.surfaces.extend(newer.surfaces);
+                kept.retired.clear();
+                shared(kept)
+            } else {
+                let changed = shared(&newer);
+                kept.frames.extend(newer.frames);
+                kept.surfaces.extend(newer.surfaces);
+                kept.retired.clear();
+                changed
+            };
+            (replaced_frames, replaced_surfaces, given)
         };
         given
+    }
+}
+
+/// Removes from `kept` only the entries superseded or retired by `newer`, moving them into
+/// `replaced_frames` and `replaced_surfaces` so they drop after `LentTextures::kept` unlocks.
+fn take_displaced(
+    kept: &mut TextureUpdates,
+    newer: &TextureUpdates,
+    replaced_frames: &mut SmallVec<[Image; 2]>,
+    replaced_surfaces: &mut SmallVec<[SurfaceAccess; 2]>,
+) {
+    let held_count = kept.frames.len() + kept.surfaces.len();
+    let newer_count = newer.retired.len() + newer.frames.len() + newer.surfaces.len();
+    if held_count == 0 || newer_count == 0 {
+        return;
+    }
+    if held_count.saturating_mul(newer_count) > 64 {
+        let mut superseded: SmallVec<[u64; 16]> = newer
+            .retired
+            .iter()
+            .copied()
+            .chain(newer.frames.iter().map(|(id, _)| *id))
+            .chain(newer.surfaces.iter().map(|(id, _)| *id))
+            .map(TextureId::get)
+            .collect();
+        superseded.sort_unstable();
+        replaced_frames.extend(
+            kept.frames
+                .extract_if(.., |(id, _)| superseded.binary_search(&id.get()).is_ok())
+                .map(|(_, image)| image),
+        );
+        replaced_surfaces.extend(
+            kept.surfaces
+                .extract_if(.., |(id, _)| superseded.binary_search(&id.get()).is_ok())
+                .map(|(_, surface)| surface),
+        );
+    } else {
+        let superseded = |id: &TextureId| {
+            newer.retired.contains(id)
+                || newer.frames.iter().any(|(newer_id, _)| newer_id == id)
+                || newer.surfaces.iter().any(|(newer_id, _)| newer_id == id)
+        };
+        replaced_frames.extend(
+            kept.frames
+                .extract_if(.., |(id, _)| superseded(id))
+                .map(|(_, image)| image),
+        );
+        replaced_surfaces.extend(
+            kept.surfaces
+                .extract_if(.., |(id, _)| superseded(id))
+                .map(|(_, surface)| surface),
+        );
     }
 }
 
@@ -393,5 +457,34 @@ mod tests {
         assert_eq!(shared.take_owed(read), None);
         assert!(shared.has_word());
         assert_eq!(shared.take_owed(shared.words()), Some(PictureOwed::Anew));
+    }
+
+    #[test]
+    fn displaced_textures_update_across_small_and_indexed_batches() {
+        let textures = lent();
+        let handles: Vec<_> = (0..12)
+            .map(|i| {
+                let handle = textures.registry.register().expect("an id");
+                handle.submit_frame(image(i + 1));
+                handle
+            })
+            .collect();
+        assert_eq!(textures.take(1, true).frames.len(), 12);
+
+        // Single-texture incremental update (< 64 product fast path).
+        handles[3].submit_frame(image(103));
+        let delta = textures.take(1, false);
+        assert_eq!(delta.frames.len(), 1);
+        assert_eq!(delta.frames[0].0, handles[3].id());
+        assert_eq!(delta.frames[0].1.width(), 103);
+
+        // Large batch (> 64 product indexed HashSet path: 12 held * 8 newer = 96 > 64).
+        for (offset, handle) in handles[..8].iter().enumerate() {
+            handle.submit_frame(image(200 + u32::try_from(offset).expect("fits")));
+        }
+        let batch = textures.take(1, false);
+        assert_eq!(batch.frames.len(), 8);
+        let full = textures.take(2, true);
+        assert_eq!(full.frames.len(), 12);
     }
 }

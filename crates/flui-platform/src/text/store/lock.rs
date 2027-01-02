@@ -179,10 +179,17 @@ pub enum TextStoreError {
 /// composition ended for a press) runs inside the owner's call and is served.
 #[derive(Clone, Default)]
 pub struct CommitGate {
-    shut: Rc<Cell<bool>>,
-    checked_out: Rc<Cell<bool>>,
-    owner_depth: Rc<Cell<u32>>,
-    failure: Rc<ParkedFailure>,
+    inner: Rc<CommitGateInner>,
+}
+
+const _: () = assert!(size_of::<CommitGate>() == size_of::<usize>());
+
+#[derive(Default)]
+struct CommitGateInner {
+    shut: Cell<bool>,
+    checked_out: Cell<bool>,
+    owner_depth: Cell<u32>,
+    failure: ParkedFailure,
 }
 
 /// Leaves an owner call when dropped, unwinding included.
@@ -198,7 +205,7 @@ impl std::fmt::Debug for CommitGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommitGate")
             .field("open", &self.is_open())
-            .field("failed", &self.failure.0.borrow().is_some())
+            .field("failed", &self.inner.failure.0.borrow().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -214,25 +221,26 @@ impl CommitGate {
     /// runtime is in its slot or the caller is inside an owner call.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        !self.shut.get() && (!self.checked_out.get() || self.owner_depth.get() > 0)
+        !self.inner.shut.get()
+            && (!self.inner.checked_out.get() || self.inner.owner_depth.get() > 0)
     }
 
     /// Open or shut the gate for every store holding a clone of it.
     pub fn set_open(&self, open: bool) {
-        self.shut.set(!open);
+        self.inner.shut.set(!open);
     }
 
     /// Whether the gate is shut ([`Self::set_open`]), whatever the
     /// checkout: a frame transaction is open.
     #[must_use]
     pub fn is_shut(&self) -> bool {
-        self.shut.get()
+        self.inner.shut.get()
     }
 
     /// Record whether the gate's UI runtime is checked out of its owner's
     /// slot: while it is, only [`Self::owner_entry`] opens the gate.
     pub fn set_checked_out(&self, checked_out: bool) {
-        self.checked_out.set(checked_out);
+        self.inner.checked_out.set(checked_out);
     }
 
     /// Run `f` as the owner's own call: the gate admits what it reaches while
@@ -240,12 +248,13 @@ impl CommitGate {
     /// included. Nested calls nest.
     pub fn owner_entry<R>(&self, f: impl FnOnce() -> R) -> R {
         let depth = self
+            .inner
             .owner_depth
             .get()
             .checked_add(1)
             .expect("BUG: owner calls nest fewer than u32::MAX deep");
-        self.owner_depth.set(depth);
-        let _entry = OwnerEntry(&self.owner_depth);
+        self.inner.owner_depth.set(depth);
+        let _entry = OwnerEntry(&self.inner.owner_depth);
         f()
     }
 
@@ -258,7 +267,7 @@ impl CommitGate {
     /// that panic ([`OwnerCalls`](super::OwnerCalls)).
     pub fn defer_failure(&self, payload: Box<dyn Any + Send>) {
         let later = {
-            let mut held = self.failure.0.borrow_mut();
+            let mut held = self.inner.failure.0.borrow_mut();
             if held.is_some() {
                 Some(payload)
             } else {
@@ -277,7 +286,7 @@ impl CommitGate {
     /// Whether a failure waits here for its owner's next turn.
     #[must_use]
     pub fn holds_failure(&self) -> bool {
-        self.failure.0.borrow().is_some()
+        self.inner.failure.0.borrow().is_some()
     }
 
     /// The failure held since the last call, if any; the owner reports it
@@ -290,7 +299,7 @@ impl CommitGate {
     /// [`Self::take_failure`], with whether the thread was unwinding when it
     /// was parked.
     pub(crate) fn take_parked(&self) -> Option<HeldFailure> {
-        self.failure.0.borrow_mut().take()
+        self.inner.failure.0.borrow_mut().take()
     }
 }
 

@@ -16,8 +16,25 @@ use super::lock::{LockGrant, LockOutcome, LockTiming, TextStoreError};
 use super::session::{Composition, Selection, TextStoreEdit};
 use super::utf16::{self, Utf16Offset, Utf16Range};
 
-/// The edits one event makes, run inside the grant.
-type Edit = Box<dyn FnOnce(&mut dyn TextStoreEdit) -> Result<(), TextStoreError>>;
+/// Stack representation of the edits one push-model [`ImeEvent`] makes.
+enum ProjectedImeEdit {
+    Preedit {
+        text: String,
+        cursor: Option<(usize, usize)>,
+    },
+    EndComposition,
+    Commit(String),
+}
+
+impl ProjectedImeEdit {
+    fn apply(self, session: &mut dyn TextStoreEdit) -> Result<(), TextStoreError> {
+        match self {
+            Self::Preedit { text, cursor } => preedit(session, &text, cursor),
+            Self::EndComposition => end_composition(session),
+            Self::Commit(text) => commit(session, &text),
+        }
+    }
+}
 
 /// Apply one push-model [`ImeEvent`] to `store` as edits under a read-write
 /// lock.
@@ -57,19 +74,16 @@ pub fn project_ime_event(
     event: &ImeEvent,
     late_refusal: impl FnOnce(TextStoreError) + 'static,
 ) -> Result<LockOutcome, TextStoreError> {
-    let edit: Edit = match event {
-        ImeEvent::Preedit { text, cursor } if !text.is_empty() => {
-            let (text, cursor) = (text.clone(), *cursor);
-            Box::new(move |session| preedit(session, &text, cursor))
-        }
-        ImeEvent::Preedit { .. } | ImeEvent::Disabled => Box::new(end_composition),
-        ImeEvent::Commit(text) => {
-            let text = text.clone();
-            Box::new(move |session| commit(session, &text))
-        }
+    let edit = match event {
+        ImeEvent::Preedit { text, cursor } if !text.is_empty() => ProjectedImeEdit::Preedit {
+            text: text.clone(),
+            cursor: *cursor,
+        },
+        ImeEvent::Preedit { .. } | ImeEvent::Disabled => ProjectedImeEdit::EndComposition,
+        ImeEvent::Commit(text) => ProjectedImeEdit::Commit(text.clone()),
         ImeEvent::Enabled => return Ok(LockOutcome::Granted),
     };
-    edit_async(store, edit, late_refusal)
+    edit_async(store, move |session| edit.apply(session), late_refusal)
 }
 
 /// Run `edit` under an asynchronous read-write lock on `store`.
