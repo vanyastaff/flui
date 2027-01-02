@@ -269,7 +269,7 @@ impl Hearing {
                 && !followed_scroll_view.scrolling.replace(true)
             {
                 first.contain(|| {
-                    self.deliver(followed_scroll_view.notification(ScrollChange::Started))
+                    self.deliver(followed_scroll_view.notification(ScrollChange::Started));
                 });
             }
         }
@@ -318,7 +318,7 @@ impl Hearing {
         }
         if extents_differ(&before, &now) {
             first.contain(|| {
-                self.deliver(followed_scroll_view.notification(ScrollChange::ExtentsChanged))
+                self.deliver(followed_scroll_view.notification(ScrollChange::ExtentsChanged));
             });
         }
         first.resume();

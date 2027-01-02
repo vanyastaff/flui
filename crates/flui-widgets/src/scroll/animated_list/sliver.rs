@@ -473,7 +473,7 @@ where
             .roster
             .borrow()
             .iter()
-            .map(|entry| (entry.key.clone(), Rc::clone(&entry.builder_entry)))
+            .map(|entry| (entry.key.clone(), Rc::clone(&entry.contents)))
             .unzip();
         let count = builder_entries.len();
         let slots: Rc<[Rc<PlacementSlot>]> = builder_entries

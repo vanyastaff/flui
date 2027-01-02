@@ -175,8 +175,8 @@ impl<T> BuilderEntry<T> {
 /// was dropped.
 pub(super) struct Entry<T, K> {
     pub(super) key: K,
-    pub(super) builder_entry: Rc<BuilderEntry<T>>,
-    /// Drives `shown.progress`.
+    pub(super) contents: Rc<BuilderEntry<T>>,
+    /// Drives `contents.progress`.
     driver: DrivenController,
     status: Option<Subscription>,
     /// Set once a leaving entry's exit has run out.
@@ -207,7 +207,7 @@ impl<T, K> Entry<T, K> {
             Rc::new(CurvedAnimation::new(linear, transition.run_curve()));
         let entry = Self {
             key,
-            builder_entry: Rc::new(BuilderEntry {
+            contents: Rc::new(BuilderEntry {
                 item: RefCell::new(Terminal::new(item)),
                 builder: RefCell::new(Terminal::new(builder)),
                 progress,
@@ -247,7 +247,7 @@ impl<T, K> Entry<T, K> {
 
     /// Show the item's latest value.
     pub(super) fn show(&self, item: Rc<T>, builder: ItemBuilder<T>) {
-        self.builder_entry.show(item, builder);
+        self.contents.show(item, builder);
     }
 
     /// Runs of this entry take the transition's duration.

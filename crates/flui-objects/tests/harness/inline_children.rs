@@ -57,7 +57,7 @@ pub(super) struct Chip {
     pub(super) refuses_dry: bool,
     /// Its layout panics.
     pub(super) panics: Rc<Cell<bool>>,
-    pub(super) chip_calls: Rc<ChipCalls>,
+    pub(super) calls: Rc<ChipCalls>,
     pub(super) color: Color,
     pub(super) label: &'static str,
 }
@@ -70,7 +70,7 @@ impl Chip {
             baseline: None,
             refuses_dry: false,
             panics: Rc::default(),
-            chip_calls: Rc::default(),
+            calls: Rc::default(),
             color: Color::RED,
             label: "chip",
         }
@@ -82,7 +82,7 @@ impl Chip {
     }
 
     pub(super) fn chip_calls(&self) -> Rc<ChipCalls> {
-        Rc::clone(&self.chip_calls)
+        Rc::clone(&self.calls)
     }
 }
 
@@ -103,10 +103,8 @@ impl RenderBox for Chip {
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
         assert!(!self.panics.get(), "Chip: armed");
-        self.chip_calls
-            .layouts
-            .set(self.chip_calls.layouts.get() + 1);
-        self.chip_calls.under.set(Some(*ctx.constraints()));
+        self.calls.layouts.set(self.calls.layouts.get() + 1);
+        self.calls.under.set(Some(*ctx.constraints()));
         Ok(ctx.constraints().constrain(self.size))
     }
 
@@ -134,9 +132,7 @@ impl RenderBox for Chip {
         &self,
         _baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        self.chip_calls
-            .baselines
-            .set(self.chip_calls.baselines.get() + 1);
+        self.calls.baselines.set(self.calls.baselines.get() + 1);
         Ok(self.baseline)
     }
 
@@ -157,7 +153,7 @@ impl RenderBox for Chip {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        self.chip_calls.paints.set(self.chip_calls.paints.get() + 1);
+        self.calls.paints.set(self.calls.paints.get() + 1);
         let own = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(own, &Paint::fill(self.color));
     }

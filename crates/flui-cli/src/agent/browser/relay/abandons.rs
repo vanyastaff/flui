@@ -20,7 +20,7 @@ pub(in super::super) const MAX_OWED: usize = 64;
 
 /// The abandons owed, each ID with the tries made for it.
 pub(super) struct Abandons {
-    pending_abandons: BTreeMap<u64, PendingAbandon>,
+    pending: BTreeMap<u64, PendingAbandon>,
     /// The pause after the first unanswered try of an ID.
     backoff: Duration,
     /// When the next try is due.
@@ -40,7 +40,7 @@ struct PendingAbandon {
 impl Abandons {
     pub(super) fn new(backoff: Duration) -> Self {
         Self {
-            pending_abandons: BTreeMap::new(),
+            pending: BTreeMap::new(),
             backoff,
             next_try: Instant::now(),
         }
@@ -49,10 +49,10 @@ impl Abandons {
     /// Owes the abandon of `id`, tried at once with every ID owed. IDs are minted in order, so
     /// the oldest owed is the first.
     pub(super) fn owe(&mut self, id: u64, now: Instant) {
-        if self.pending_abandons.len() >= MAX_OWED && self.pending_abandons.pop_first().is_some() {
+        if self.pending.len() >= MAX_OWED && self.pending.pop_first().is_some() {
             crate::ui::debug("the relay owes the page too many abandons; gave up the oldest");
         }
-        self.pending_abandons.insert(
+        self.pending.insert(
             id,
             PendingAbandon {
                 tries: 0,
@@ -64,13 +64,13 @@ impl Abandons {
 
     /// The argument of the try to make now, if one is due.
     pub(super) fn due(&self, now: Instant) -> Option<String> {
-        (!self.pending_abandons.is_empty() && now >= self.next_try).then(|| self.argument())
+        (!self.pending.is_empty() && now >= self.next_try).then(|| self.argument())
     }
 
     /// The argument of a try of every ID owed, if any is: a JSON array of the IDs as strings.
     pub(super) fn argument(&self) -> String {
         serde_json::Value::from(
-            self.pending_abandons
+            self.pending
                 .keys()
                 .map(u64::to_string)
                 .collect::<Vec<String>>(),
@@ -80,7 +80,7 @@ impl Abandons {
 
     /// Whether any abandon is owed.
     pub(super) fn is_empty(&self) -> bool {
-        self.pending_abandons.is_empty()
+        self.pending.is_empty()
     }
 
     /// The page did not answer the try that ended at `now`, which is on the link when `sent` (it
@@ -88,13 +88,13 @@ impl Abandons {
     /// [`ABANDON_TRIES`] are given up, and the rest are tried again after a pause twice the
     /// last of the newest ID's.
     pub(super) fn unanswered(&mut self, now: Instant, sent: bool) {
-        self.pending_abandons.retain(|_, pending_abandon| {
+        self.pending.retain(|_, pending_abandon| {
             pending_abandon.tries = pending_abandon.tries.saturating_add(1);
             pending_abandon.sent |= sent;
             pending_abandon.tries < ABANDON_TRIES
         });
         let Some(fewest) = self
-            .pending_abandons
+            .pending
             .values()
             .map(|pending_abandon| pending_abandon.tries)
             .min()
@@ -108,21 +108,21 @@ impl Abandons {
 
     /// Nothing is owed any more: the page answered, or the relay ends.
     pub(super) fn clear(&mut self) {
-        self.pending_abandons.clear();
+        self.pending.clear();
     }
 
     /// The document went: every ID a try reached the link for is settled, since the page runs
     /// that try behind the ID's connect call, in whichever document the call lands. An ID whose
     /// every try the browser refused stays owed to the next document.
     pub(super) fn clear_sent(&mut self) {
-        self.pending_abandons
+        self.pending
             .retain(|_, pending_abandon| !pending_abandon.sent);
     }
 
     /// When the next try is due, while anything is owed.
     #[cfg(test)]
     fn next_try(&self) -> Option<Instant> {
-        (!self.pending_abandons.is_empty()).then_some(self.next_try)
+        (!self.pending.is_empty()).then_some(self.next_try)
     }
 }
 

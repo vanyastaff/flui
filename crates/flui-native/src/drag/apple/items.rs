@@ -53,7 +53,7 @@ pub(super) fn offered_representations(items: &[Vec<String>]) -> Vec<OfferedRepre
                     offered_representations.push(OfferedRepresentation {
                         format,
                         parts: vec![part],
-                    })
+                    });
                 }
                 Some(_) | None => {}
             }

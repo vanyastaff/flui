@@ -67,7 +67,7 @@ impl InputJournal {
             .checked_add(1)
             .expect("BUG: a window journals fewer than 2^64 inputs");
         if !injected {
-            match step.step_counts {
+            match step.counts {
                 StepCounts::Nothing => {}
                 StepCounts::Input => self.counts.count(step.kind),
                 StepCounts::Text(units) => self.counts.count_text(units),
@@ -151,7 +151,7 @@ struct Step {
     device: DeviceClass,
     kind: InputKind,
     at: Option<LogicalPoint>,
-    step_counts: StepCounts,
+    counts: StepCounts,
     time_us: u64,
 }
 
@@ -202,16 +202,13 @@ impl Step {
             device,
             kind,
             at: None,
-            step_counts: StepCounts::Input,
+            counts: StepCounts::Input,
             time_us: time.as_nanos() / 1_000,
         }
     }
 
-    fn counting(self, step_counts: StepCounts) -> Self {
-        Self {
-            step_counts,
-            ..self
-        }
+    fn counting(self, counts: StepCounts) -> Self {
+        Self { counts, ..self }
     }
 }
 

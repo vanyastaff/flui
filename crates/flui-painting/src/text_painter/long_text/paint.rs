@@ -186,7 +186,7 @@ impl LongTextPainter {
                         &visible_block.glyphs(),
                         visible_block.place,
                         from.1.clone(),
-                    )
+                    );
                 },
             );
         }

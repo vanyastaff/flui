@@ -1003,7 +1003,7 @@ fn serve(
             {
                 state.connections.push(hang_up);
                 shared.note(|client_activity| {
-                    client_activity.clients = client_activity.clients.saturating_add(1)
+                    client_activity.clients = client_activity.clients.saturating_add(1);
                 });
             }
         }
@@ -1306,7 +1306,7 @@ impl Compositor {
         if let Some(screen) = &mut self.screen {
             screen.turn(Instant::now(), time, |displayed_buffer| {
                 self.shared.note(|client_activity| {
-                    client_activity.displayed_buffers.push(displayed_buffer)
+                    client_activity.displayed_buffers.push(displayed_buffer);
                 });
             });
         }
@@ -2884,7 +2884,7 @@ impl Dispatch<WlSeat, ()> for Compositor {
             wl_seat::Request::GetTouch { id } => {
                 state.touches.push(data_init.init(id, ()));
                 state.shared.note(|client_activity| {
-                    client_activity.touches = client_activity.touches.saturating_add(1)
+                    client_activity.touches = client_activity.touches.saturating_add(1);
                 });
             }
             _ => {}
@@ -2990,19 +2990,19 @@ impl Dispatch<ZwpPointerGesturesV1, ()> for Compositor {
             zwp_pointer_gestures_v1::Request::GetSwipeGesture { id, .. } => {
                 state.swipes.push(data_init.init(id, ()));
                 state.shared.note(|client_activity| {
-                    client_activity.swipes = client_activity.swipes.saturating_add(1)
+                    client_activity.swipes = client_activity.swipes.saturating_add(1);
                 });
             }
             zwp_pointer_gestures_v1::Request::GetPinchGesture { id, .. } => {
                 state.pinches.push(data_init.init(id, ()));
                 state.shared.note(|client_activity| {
-                    client_activity.pinches = client_activity.pinches.saturating_add(1)
+                    client_activity.pinches = client_activity.pinches.saturating_add(1);
                 });
             }
             zwp_pointer_gestures_v1::Request::GetHoldGesture { id, .. } => {
                 state.holds.push(data_init.init(id, ()));
                 state.shared.note(|client_activity| {
-                    client_activity.holds = client_activity.holds.saturating_add(1)
+                    client_activity.holds = client_activity.holds.saturating_add(1);
                 });
             }
             _ => {}
@@ -3118,7 +3118,7 @@ impl Dispatch<ZwpTabletManagerV2, ()> for Compositor {
         };
         let tablet_seat = data_init.init(tablet_seat, ());
         state.shared.note(|client_activity| {
-            client_activity.tablet_seats = client_activity.tablet_seats.saturating_add(1)
+            client_activity.tablet_seats = client_activity.tablet_seats.saturating_add(1);
         });
         let version = tablet_seat.version();
         // One tablet and one pen on it, each announced before its `done`.
@@ -3173,7 +3173,7 @@ impl Dispatch<ZwpTabletV2, ()> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, tablet: &ZwpTabletV2, (): &()) {
         state.shared.note(|client_activity| {
-            client_activity.tablets_released = client_activity.tablets_released.saturating_add(1)
+            client_activity.tablets_released = client_activity.tablets_released.saturating_add(1);
         });
         // A pen on a tablet the client let go of can come into proximity no
         // more: `proximity_in` names its tablet.

@@ -217,7 +217,7 @@ mod tests {
         fields.extend(documents.iter().map(String::as_str));
         let mut opened_items = None;
         let reports = reports_in(|| {
-            opened_items = Some(opening(&fields).opened(|uri| Some(OpenedFile::new(uri))))
+            opened_items = Some(opening(&fields).opened(|uri| Some(OpenedFile::new(uri))));
         });
         assert_eq!(opened_items.expect("opened").files.len(), MAX_OPENED_ITEMS);
         assert_eq!(reports, 1, "the document past the room is reported once");

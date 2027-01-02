@@ -17,14 +17,14 @@ struct Retarget<'a, T: MotionValue + 'static> {
     owner: &'a mut AnimatedValue<T>,
     target: Terminal<Rc<T>>,
     motion: Terminal<MotionSpec>,
-    prepared_retarget: Option<Terminal<PreparedRetarget<T>>>,
+    prepared: Option<Terminal<PreparedRetarget<T>>>,
     admission: Option<Terminal<Admission<T>>>,
 }
 
 impl<T: MotionValue + 'static> Plan for Retarget<'_, T> {
     fn validate(&self) -> Result<(), AnimationError> {
         let prepared_retarget = self
-            .prepared_retarget
+            .prepared
             .as_ref()
             .expect("BUG: a staged update owns prepared motion");
         self.owner
@@ -35,7 +35,7 @@ impl<T: MotionValue + 'static> Plan for Retarget<'_, T> {
 
     fn install(&mut self, recovery: &mut RecoveryScope<'_>) {
         let prepared_retarget = self
-            .prepared_retarget
+            .prepared
             .take()
             .expect("BUG: a validated update owns prepared motion");
         // Every seam was validated with no intervening callouts. Exclusive
@@ -313,7 +313,7 @@ impl<'owners> MotionUpdate<'owners> {
             owner,
             target,
             motion,
-            prepared_retarget: Some(Terminal::new(prepared_retarget)),
+            prepared: Some(Terminal::new(prepared_retarget)),
             admission: None,
         })));
         self.refusal = None;

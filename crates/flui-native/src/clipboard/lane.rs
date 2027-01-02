@@ -175,13 +175,13 @@ impl Task {
         match self {
             Self::ReadText(mut pending_reply) => pending_reply.give(ClipboardRead::refused(error)),
             Self::Read(_, mut pending_reply) => {
-                pending_reply.give(ClipboardPayloadRead::refused(error))
+                pending_reply.give(ClipboardPayloadRead::refused(error));
             }
             Self::Write(_, mut pending_reply) => {
-                pending_reply.give(ClipboardWritten::refused(error))
+                pending_reply.give(ClipboardWritten::refused(error));
             }
             Self::ClearExpired(_, mut pending_reply) => {
-                pending_reply.give(ExpiredClear::refused(error))
+                pending_reply.give(ExpiredClear::refused(error));
             }
             #[cfg(all(windows, test))]
             Self::Look(_) => {}

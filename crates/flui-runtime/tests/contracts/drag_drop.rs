@@ -60,26 +60,23 @@ struct ReceiverLog {
 }
 
 struct Receiver {
-    receiver_log: Rc<ReceiverLog>,
+    log: Rc<ReceiverLog>,
     answer: Cell<Option<TransferActions>>,
     fetch_text: bool,
 }
 
 impl DropReceiver for Receiver {
     fn drag_entered(&self, drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
-        self.receiver_log
-            .events
-            .borrow_mut()
-            .push("enter".to_owned());
-        self.receiver_log.scopes.borrow_mut().push(drag.scope());
-        self.receiver_log
+        self.log.events.borrow_mut().push("enter".to_owned());
+        self.log.scopes.borrow_mut().push(drag.scope());
+        self.log
             .values
             .borrow_mut()
             .push(drag.value::<i32>().copied());
         if self.fetch_text
             && let Some(fetch) = drag.request(&TransferFormat::Text, TransferLimits::default())
         {
-            self.receiver_log.fetches.borrow_mut().push(fetch);
+            self.log.fetches.borrow_mut().push(fetch);
         }
         DropFeedback {
             accept: self.answer.get(),
@@ -93,18 +90,15 @@ impl DropReceiver for Receiver {
     }
 
     fn drag_left(&self, _drag: &DragView<'_>) {
-        self.receiver_log
-            .events
-            .borrow_mut()
-            .push("left".to_owned());
+        self.log.events.borrow_mut().push("left".to_owned());
     }
 
     fn dropped(&self, drag: &DragView<'_>, _at: DragPoint, action: TransferActions) {
-        self.receiver_log
+        self.log
             .events
             .borrow_mut()
             .push(format!("dropped {}", action.bits()));
-        self.receiver_log
+        self.log
             .values
             .borrow_mut()
             .push(drag.value::<i32>().copied());
@@ -215,7 +209,7 @@ fn receiver_into(
     fetch_text: bool,
 ) -> ReceiverAnchor {
     let slot = Rc::new(DropReceiverSlot(Rc::new(Receiver {
-        receiver_log: Rc::clone(receiver_log),
+        log: Rc::clone(receiver_log),
         answer: Cell::new(answer),
         fetch_text,
     })));

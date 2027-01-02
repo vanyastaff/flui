@@ -32,7 +32,7 @@ pub(super) fn shown(tip: &Weak<Tip>, placement: TipPlacement, ctx: &dyn BuildCon
     let Some(live) = tip.upgrade() else {
         return SizedBox::shrink().boxed();
     };
-    let direction = live.tip_text.borrow().direction;
+    let direction = live.text.borrow().direction;
     let TipPlacement { view, room } = placement;
     let layout = AnchoredLayout::new(
         PopupPlacement::new(PlacementSide::Below)

@@ -75,7 +75,7 @@ impl PaintLink {
     /// Hands the interface a panic of the code a frame drew, for it to report as its own.
     pub(super) fn report(&self, caught: CaughtPanic) {
         self.shared.say(self.ticket, move |painter_messages| {
-            painter_messages.panics.push(caught)
+            painter_messages.panics.push(caught);
         });
     }
 

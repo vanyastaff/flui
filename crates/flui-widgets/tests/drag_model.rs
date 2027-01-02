@@ -213,7 +213,7 @@ fn card(item: Item, desk: Signal<Desk>, drag_log: &Rc<DragLog>) -> Draggable {
         started
             .drag_events
             .borrow_mut()
-            .push(DragEvent::Started(item))
+            .push(DragEvent::Started(item));
     })
     .on_drag_end(move |ctx, outcome: DragOutcome| {
         let action = match outcome {

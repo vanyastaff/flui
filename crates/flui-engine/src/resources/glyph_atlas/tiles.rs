@@ -1514,7 +1514,7 @@ mod tests {
             for glyph in &mut self.glyphs[shown] {
                 match *glyph {
                     Some(held) if page_fixture.placed.contains_key(&held) => {
-                        page_fixture.read(held)
+                        page_fixture.read(held);
                     }
                     _ => {
                         *glyph = page_fixture.place([self.side; 2]);
@@ -1618,7 +1618,7 @@ mod tests {
                 let mut placed = text.draw(&mut page_fixture, shown.clone());
                 match *large {
                     Some(held) if page_fixture.placed.contains_key(&held) => {
-                        page_fixture.read(held)
+                        page_fixture.read(held);
                     }
                     _ => {
                         *large = page_fixture.place(*size);

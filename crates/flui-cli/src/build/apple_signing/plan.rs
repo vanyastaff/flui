@@ -173,7 +173,7 @@ struct Profile {
     bytes: Vec<u8>,
     /// What it states and the certificate checked against it, read on a
     /// host that signs; `None` in a dry run on a host that cannot decode it.
-    decoded_profile: Option<DecodedProfile>,
+    decoded: Option<DecodedProfile>,
 }
 
 /// A decoded profile and the certificate that signs with it.
@@ -379,7 +379,7 @@ impl Plan {
                     team,
                     source,
                     bytes,
-                    decoded_profile,
+                    decoded: decoded_profile,
                 })),
             },
         };
@@ -397,7 +397,7 @@ impl Plan {
                 profile: Some(profile),
                 ..
             } => profile
-                .decoded_profile
+                .decoded
                 .as_ref()
                 .map(|decoded_profile| decoded_profile.profile.app_id_prefix()),
             _ => None,
@@ -427,12 +427,7 @@ impl Plan {
             Signer::Certificate {
                 profile: Some(profile),
                 ..
-            } => (!profile
-                .decoded_profile
-                .as_ref()?
-                .profile
-                .is_for_the_app_store())
-            .then(|| {
+            } => (!profile.decoded.as_ref()?.profile.is_for_the_app_store()).then(|| {
                 format!(
                     "The profile {} allows devices, not the App Store: {TAKES}",
                     profile.source.display()
@@ -480,7 +475,7 @@ impl Plan {
                 },
                 _,
             ) if !domains.is_empty() => {
-                let prefix = profile.decoded_profile.as_ref()?.profile.app_id_prefix();
+                let prefix = profile.decoded.as_ref()?.profile.app_id_prefix();
                 (prefix != profile.team.as_str()).then(|| {
                     format!(
                         "The profile's App ID prefix is {prefix}, not the team {}: the \
@@ -513,15 +508,16 @@ impl Plan {
             return None;
         };
         let platform = self.platform.apple();
-        let (prefix, get_task_allow) = profile.decoded_profile.as_ref().map_or(
-            (profile.team.as_str(), None),
-            |decoded_profile| {
-                (
-                    decoded_profile.profile.app_id_prefix(),
-                    decoded_profile.profile.get_task_allow(platform),
-                )
-            },
-        );
+        let (prefix, get_task_allow) =
+            profile
+                .decoded
+                .as_ref()
+                .map_or((profile.team.as_str(), None), |decoded_profile| {
+                    (
+                        decoded_profile.profile.app_id_prefix(),
+                        decoded_profile.profile.get_task_allow(platform),
+                    )
+                });
         Some(Entitlements::new(
             platform,
             prefix,
@@ -552,7 +548,7 @@ impl Plan {
         else {
             return Ok(());
         };
-        let Some(decoded_profile) = &profile.decoded_profile else {
+        let Some(decoded_profile) = &profile.decoded else {
             return Ok(());
         };
         decoded_profile
@@ -650,7 +646,7 @@ impl Plan {
             profile: Some(profile),
             ..
         } = &self.signer
-            && profile.decoded_profile.is_none()
+            && profile.decoded.is_none()
         {
             return Err(BuildError::from(Error::NeedsMacos));
         }
@@ -735,7 +731,7 @@ impl Plan {
                     shell_line("", &[OsString::from(name)]).trim_start()
                 ));
             }
-            if profile.decoded_profile.is_none() {
+            if profile.decoded.is_none() {
                 let certificate = if identity.common_name().is_some() {
                     ", where the certificate `identity` names is found in the keychain and \
                      checked against the profile"
