@@ -41,8 +41,8 @@
 
 use std::marker::PhantomData;
 
-use flui_foundation::Arity;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::{Arity, Exact, Fin, NonLeafArity};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
@@ -84,6 +84,7 @@ impl<P: Protocol, A: Arity, PD: ParentData + Default> std::fmt::Debug
 impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, P, A, PD> {
     /// The typed view of `walk` for a node of arity `A` whose children carry `PD`.
     pub(crate) fn from_erased(walk: &'ctx mut P::ErasedLayoutContext<'ctx>) -> Self {
+        const { A::VALID };
         debug_assert!(
             walk.parent_data_type_id()
                 .is_none_or(|held| held == std::any::TypeId::of::<PD>()),
@@ -104,59 +105,6 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
     /// Gets the layout constraints from parent.
     pub fn constraints(&self) -> &P::Constraints {
         &self.constraints
-    }
-
-    // ════════════════════════════════════════════════════════════════════════
-    // CHILD OPERATIONS
-    // ════════════════════════════════════════════════════════════════════════
-
-    /// Gets the number of children.
-    pub fn child_count(&self) -> usize {
-        self.walk.child_count()
-    }
-
-    /// Checks if there are any children.
-    pub fn has_children(&self) -> bool {
-        self.child_count() > 0
-    }
-
-    /// Iterates over all children indices.
-    pub fn children(&self) -> impl Iterator<Item = usize> {
-        0..self.child_count()
-    }
-
-    /// Layouts a child with given constraints.
-    pub fn layout_child(
-        &mut self,
-        index: usize,
-        constraints: P::Constraints,
-    ) -> crate::error::RenderResult<P::Geometry> {
-        self.walk.layout_child(index, constraints)
-    }
-
-    /// Positions a child at the given offset.
-    pub fn position_child(&mut self, index: usize, offset: Offset) {
-        self.walk.position_child(index, offset);
-    }
-
-    /// The geometry this pass laid child `index` out at: `None` for an index out of range and for
-    /// a child the pass has not laid out yet.
-    pub fn child_geometry(&self, index: usize) -> Option<&P::Geometry> {
-        self.walk.child_geometry(index)
-    }
-
-    /// Gets a child's parent data.
-    pub fn child_parent_data(&self, index: usize) -> Option<&PD> {
-        self.walk
-            .child_parent_data_dyn(index)
-            .and_then(|data| data.downcast_ref::<PD>())
-    }
-
-    /// Gets mutable reference to child's parent data.
-    pub fn child_parent_data_mut(&mut self, index: usize) -> Option<&mut PD> {
-        self.walk
-            .child_parent_data_dyn_or_insert(index, &|| Box::new(PD::default()))
-            .and_then(|data| data.downcast_mut::<PD>())
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -215,6 +163,94 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
         if pass.commit(region) {
             self.walk.note_lazy_demand();
         }
+    }
+}
+
+// ============================================================================
+// ARITY-GATED CHILD OPERATIONS (NON-LEAF ONLY)
+// ============================================================================
+
+impl<P: Protocol, A: NonLeafArity, PD: ParentData + Default> LayoutContext<'_, P, A, PD> {
+    /// Gets the number of children.
+    pub fn child_count(&self) -> usize {
+        self.walk.child_count()
+    }
+
+    /// Checks if there are any children.
+    pub fn has_children(&self) -> bool {
+        self.child_count() > 0
+    }
+
+    /// Iterates over all children indices.
+    pub fn children(&self) -> impl Iterator<Item = usize> {
+        0..self.child_count()
+    }
+
+    /// Layouts a child with given constraints.
+    pub fn layout_child(
+        &mut self,
+        index: usize,
+        constraints: P::Constraints,
+    ) -> crate::error::RenderResult<P::Geometry> {
+        self.walk.layout_child(index, constraints)
+    }
+
+    /// Positions a child at the given offset.
+    pub fn position_child(&mut self, index: usize, offset: Offset) {
+        self.walk.position_child(index, offset);
+    }
+
+    /// The geometry this pass laid child `index` out at: `None` for an index out of range and for
+    /// a child the pass has not laid out yet.
+    pub fn child_geometry(&self, index: usize) -> Option<&P::Geometry> {
+        self.walk.child_geometry(index)
+    }
+
+    /// Gets a child's parent data.
+    pub fn child_parent_data(&self, index: usize) -> Option<&PD> {
+        self.walk
+            .child_parent_data_dyn(index)
+            .and_then(|data| data.downcast_ref::<PD>())
+    }
+
+    /// Gets mutable reference to child's parent data.
+    pub fn child_parent_data_mut(&mut self, index: usize) -> Option<&mut PD> {
+        self.walk
+            .child_parent_data_dyn_or_insert(index, &|| Box::new(PD::default()))
+            .and_then(|data| data.downcast_mut::<PD>())
+    }
+}
+
+impl<P: Protocol, const N: usize, PD: ParentData + Default> LayoutContext<'_, P, Exact<N>, PD> {
+    /// Lays out the bounded child slot `child` (`0..N`) under `constraints`.
+    pub fn layout_exact_child(
+        &mut self,
+        child: Fin<N>,
+        constraints: P::Constraints,
+    ) -> crate::error::RenderResult<P::Geometry> {
+        self.walk.layout_child(child.get(), constraints)
+    }
+
+    /// Positions the bounded child slot `child` (`0..N`) at `offset`.
+    pub fn position_exact_child(&mut self, child: Fin<N>, offset: Offset) {
+        self.walk.position_child(child.get(), offset);
+    }
+
+    /// Returns the geometry this pass laid bounded child `child` (`0..N`) out at.
+    #[must_use]
+    pub fn exact_child_geometry(&self, child: Fin<N>) -> Option<&P::Geometry> {
+        self.walk.child_geometry(child.get())
+    }
+
+    /// Returns bounded child `child`'s (`0..N`) parent data.
+    #[must_use]
+    pub fn exact_child_parent_data(&self, child: Fin<N>) -> Option<&PD> {
+        self.child_parent_data(child.get())
+    }
+
+    /// Returns a mutable reference to bounded child `child`'s (`0..N`) parent data.
+    pub fn exact_child_parent_data_mut(&mut self, child: Fin<N>) -> Option<&mut PD> {
+        self.child_parent_data_mut(child.get())
     }
 }
 
@@ -335,9 +371,11 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, BoxProtocol, A, PD> {
     pub fn constrain_height(&self, height: f64) -> f64 {
         self.constraints.constrain_height(height)
     }
+}
 
+impl<A: NonLeafArity, PD: ParentData + Default> LayoutContext<'_, BoxProtocol, A, PD> {
     // ════════════════════════════════════════════════════════════════════════
-    // BOX LAYOUT HELPERS
+    // BOX LAYOUT HELPERS (NON-LEAF ONLY)
     // ════════════════════════════════════════════════════════════════════════
 
     /// Layouts a single child with parent's constraints and returns size.
@@ -460,13 +498,22 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, BoxProtocol, A, PD> {
 // ============================================================================
 
 impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD> {
+    /// The presentation's device pixel ratio, for a sliver whose placement depends on it. Reading
+    /// it records the node: a change of ratio lays the sliver out again.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        self.walk.device_pixel_ratio()
+    }
+}
+
+impl<A: NonLeafArity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD> {
     /// Lays out a **Box** child at `index` with the given
     /// [`BoxConstraints`] and returns its [`Size`].
     ///
     /// This is the reverse bridge of
-    /// [`Self::layout_sliver_child`]: Sliver render objects such as
-    /// `RenderSliverToBoxAdapter` can host Box children and still drive the
-    /// normal Box subtree layout walk through the pipeline.
+    /// [`LayoutContext::<BoxProtocol, A, PD>::layout_sliver_child`](LayoutContext::layout_sliver_child):
+    /// Sliver render objects such as `RenderSliverToBoxAdapter` can host Box children and still
+    /// drive the normal Box subtree layout walk through the pipeline.
     ///
     /// The size may be one the walk substituted for a child whose layout
     /// failed. A parent that keeps the size beyond this pass (a lazy list's
@@ -534,13 +581,6 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     #[must_use]
     pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
         self.walk.served_child_constraints(index)
-    }
-
-    /// The presentation's device pixel ratio, for a sliver whose placement depends on it. Reading
-    /// it records the node: a change of ratio lays the sliver out again.
-    #[must_use]
-    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
-        self.walk.device_pixel_ratio()
     }
 
     /// Positions child `index` at `offset` and places it under `transform`, a map of the child's

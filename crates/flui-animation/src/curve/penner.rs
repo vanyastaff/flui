@@ -98,7 +98,9 @@ impl Elastic {
     pub const fn new(ease: Ease, period: f64) -> Self {
         match validate_period(period) {
             Ok(()) => Self { ease, period },
-            Err(_) => panic!("Elastic::new: period must lie in [1e-6, 1e6]"),
+            Err(_) => {
+                panic!("Elastic::new: period must lie in [1e-6, 1e6]; use Elastic::try_new")
+            }
         }
     }
 

@@ -10,10 +10,14 @@ use super::{ArgumentValue, ArgumentValues, Finite, Whole};
 
 impl Serialize for Whole {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match (i64::try_from(self.0), u64::try_from(self.0)) {
-            (Ok(number), _) => s.serialize_i64(number),
-            (_, Ok(number)) => s.serialize_u64(number),
-            _ => unreachable!("BUG: a whole number is one of 64 bits"),
+        if let Ok(number) = i64::try_from(self.0) {
+            s.serialize_i64(number)
+        } else if let Ok(number) = u64::try_from(self.0) {
+            s.serialize_u64(number)
+        } else {
+            Err(serde::ser::Error::custom(
+                "whole number exceeds 64-bit integer range",
+            ))
         }
     }
 }

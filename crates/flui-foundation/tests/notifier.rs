@@ -1162,3 +1162,14 @@ fn a_notifier_is_the_same_as_itself_and_its_clones() {
     let another = other.clone();
     assert!(!clone.is_same(&another) && another.is_same(&other));
 }
+
+/// `ValueNotifier<T>` stores `T` and its `ChangeNotifier` directly through `ManuallyDrop`,
+/// adding no `Option` discriminant padding on 32- or 64-bit targets.
+#[test]
+fn value_notifier_adds_no_option_padding() {
+    assert_eq!(
+        std::mem::size_of::<ValueNotifier<usize>>(),
+        std::mem::size_of::<usize>() + std::mem::size_of::<ChangeNotifier>(),
+        "ValueNotifier<usize> carries no Option tags"
+    );
+}

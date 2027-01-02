@@ -1,0 +1,14 @@
+error[E0599]: the method `layout_child` exists for mutable reference `&mut LayoutContext<'_, BoxProtocol, Leaf, BoxParentData>`, but its trait bounds were not satisfied
+  --> tests/compile_fail/a_leaf_lays_out_no_child.rs:10:21
+   |
+10 |         let _ = ctx.layout_child(0, c);
+   |                     ^^^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/flui-foundation/src/arity.rs
+   |
+   | pub struct Leaf;
+   | --------------- doesn't satisfy `Leaf: NonLeafArity`
+   |
+   = note: the following trait bounds were not satisfied:
+           `Leaf: NonLeafArity`
+

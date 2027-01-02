@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
+- **Revised:** 2027-01-01: `GenSlots::seed_generation` is gated behind `cfg(any(test, feature = "testing"))`
 - **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's range of a generation (`u32` up to `u32::MAX`) and its "minted only by the ledger" entry; §1's checked step remains in force
 - **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §2's `GenSlots` as the one ledger and a slot's first and last value, for the row of the
@@ -144,9 +145,9 @@ checks the ledger.
 
 ### Confirmation
 
-- The compiler: no `GenSlots` or `Generation` constructor takes a raw generation except
-  `seed_generation`, whose doc states it is a test's claim; `Generation::next` is `const` and
-  checked, so no arena can compile a wrapping step.
+- The compiler: no `GenSlots` or `Generation` constructor takes a raw generation in a non-testing
+  build (`seed_generation` is gated behind `cfg(any(test, feature = "testing"))`);
+  `Generation::next` is `const` and checked, so no arena can compile a wrapping step.
 - The tests: `crates/flui-foundation/tests/generation.rs` (`a_fresh_slot_starts_at_its_first_generation`,
   `a_recycled_slot_steps_to_the_generation_it_mints_next`,
   `an_exhausted_slot_has_no_release_step_and_closes_forever`,

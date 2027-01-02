@@ -9,7 +9,9 @@
 //! element's owner); the render tree they own and the GPU compositor are the runtime's, not
 //! authoring contracts.
 
-pub use flui_foundation::{Arity, AtLeast, Exact, Leaf, Never, Optional, Range, Single, Variable};
+pub use flui_foundation::{
+    Arity, AtLeast, Exact, Fin, Leaf, Never, NonLeafArity, Optional, Range, Single, Variable,
+};
 pub use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
     ScrollTarget, SmartZoomTarget,

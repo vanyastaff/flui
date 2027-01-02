@@ -30,7 +30,7 @@
 //! `BuildContext`.
 
 use crate::panic::RecoveryScope;
-use std::{fmt, ops::Deref, rc::Rc};
+use std::{fmt, mem::ManuallyDrop, ops::Deref, rc::Rc};
 
 use crate::sequence::ListenerId;
 
@@ -254,44 +254,47 @@ impl ChangeNotifier {
         self.inner.dispose_and_take_callbacks()
     }
 
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn report_disposed() {
+        // This branded check runs BEFORE any delegation into the inner
+        // [`Notifier`] so a disposed `ChangeNotifier` panics/warns with
+        // its own documented message, not the generic channel's.
+        //
+        // cfg-explicit layout: debug panics immediately (hard contract
+        // violation), release degrades gracefully with a warning.
+        #[cfg(debug_assertions)]
+        panic!(
+            "ChangeNotifier used after dispose: once dispose() has been \
+             called, the notifier can no longer be used"
+        );
+        #[cfg_attr(
+            debug_assertions,
+            expect(
+                unreachable_code,
+                reason = "the `panic!` above diverges in debug builds; the release-only block is reachable"
+            )
+        )]
+        {
+            tracing::warn!(target: "flui.notifier", "ChangeNotifier used after dispose");
+        }
+    }
+
     /// Debug-asserts that this notifier has not been disposed.
     ///
-    /// In debug builds, panics with `"ChangeNotifier used after dispose"`
-    /// via `debug_assert!`. In release builds, emits a `tracing::warn!` and
-    /// returns `true` to indicate the caller should early-return as a no-op
-    /// (release degrades gracefully).
+    /// In debug builds, panics with `"ChangeNotifier used after dispose"`.
+    /// In release builds, emits a `tracing::warn!` and returns `true` to
+    /// indicate the caller should early-return as a no-op.
     ///
     /// Returns `true` if the notifier is disposed (caller should no-op),
     /// `false` if usable.
     #[inline]
+    #[track_caller]
     fn check_disposed(&self) -> bool {
         if self.inner.is_disposed() {
-            // This branded check runs BEFORE any delegation into the inner
-            // [`Notifier`] so a disposed `ChangeNotifier` panics/warns with
-            // its own documented message, not the generic channel's.
-            //
-            // cfg-explicit layout: debug panics immediately (hard contract
-            // violation), release degrades gracefully with a warning.
-            #[cfg(debug_assertions)]
-            panic!(
-                "ChangeNotifier used after dispose: once dispose() has been \
-                 called, the notifier can no longer be used"
-            );
-            // The release-only block is unreachable in debug builds because the
-            // `panic!` above diverges; the attribute below documents that. In release the
-            // `panic!` is compiled out, the block IS reachable, and no lint
-            // fires — hence `cfg_attr`, not a bare `expect`.
-            #[cfg_attr(
-                debug_assertions,
-                expect(
-                    unreachable_code,
-                    reason = "the `panic!` above diverges in debug builds; the release-only block is reachable"
-                )
-            )]
-            {
-                tracing::warn!(target: "flui.notifier", "ChangeNotifier used after dispose");
-                return true;
-            }
+            Self::report_disposed();
+            return true;
         }
         false
     }
@@ -482,72 +485,70 @@ impl ChangeNotifier {
 /// ```
 #[derive(Clone)]
 pub struct ValueNotifier<T> {
-    value: Option<T>,
-    notifier: Option<ChangeNotifier>,
+    value: ManuallyDrop<T>,
+    notifier: ManuallyDrop<ChangeNotifier>,
 }
 
-/// The value and channel withdrawn from a `ValueNotifier`, dropped in field
-/// order: the value, then the channel handle.
-struct RetiringValueNotifier<T> {
-    value: Option<T>,
-    notifier: Option<ChangeNotifier>,
-}
-
+#[expect(
+    unsafe_code,
+    reason = "ManuallyDrop orders value-before-channel destruction on Drop and channel-before-value disposal on into_value without Option discriminants"
+)]
 impl<T> Drop for ValueNotifier<T> {
     fn drop(&mut self) {
-        drop(self.extract_owned());
+        struct DropChannel<'a>(&'a mut ManuallyDrop<ChangeNotifier>);
+        impl Drop for DropChannel<'_> {
+            fn drop(&mut self) {
+                // SAFETY: `notifier` is initialised for the whole life of `ValueNotifier` and
+                // dropped once here, including when `value`'s destructor unwinds.
+                unsafe { ManuallyDrop::drop(self.0) };
+            }
+        }
+        let _channel = DropChannel(&mut self.notifier);
+        // SAFETY: `value` is initialised for the whole life of `ValueNotifier` and dropped once
+        // here before `_channel` drops `notifier`.
+        unsafe { ManuallyDrop::drop(&mut self.value) };
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "ManuallyDrop<T> is #[repr(transparent)] over T and remains initialised until Drop or into_value consumes Self"
+)]
 impl<T> ValueNotifier<T> {
     /// Create a new value notifier with an initial value.
     #[must_use]
     pub fn new(value: T) -> Self {
         Self {
-            value: Some(value),
-            notifier: Some(ChangeNotifier::new()),
+            value: ManuallyDrop::new(value),
+            notifier: ManuallyDrop::new(ChangeNotifier::new()),
         }
     }
 
-    fn notifier(&self) -> &ChangeNotifier {
-        self.notifier
-            .as_ref()
-            .expect("BUG: a live ValueNotifier owns its listener channel")
-    }
-
-    fn extract_owned(&mut self) -> RetiringValueNotifier<T> {
-        RetiringValueNotifier {
-            value: self.value.take(),
-            notifier: self.notifier.take(),
-        }
+    #[inline]
+    const fn notifier(&self) -> &ChangeNotifier {
+        // SAFETY: `ManuallyDrop<ChangeNotifier>` is `#[repr(transparent)]` over an initialised
+        // `ChangeNotifier` while `self` is live.
+        unsafe { &*std::ptr::from_ref(&self.notifier).cast::<ChangeNotifier>() }
     }
 
     /// Returns a reference to the current value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if an internal ownership invariant is violated.
     #[must_use]
     #[inline]
     pub const fn value(&self) -> &T {
-        self.value
-            .as_ref()
-            .expect("BUG: a live ValueNotifier owns its value")
+        // SAFETY: `ManuallyDrop<T>` is `#[repr(transparent)]` over an initialised `T` while `self`
+        // is live.
+        unsafe { &*std::ptr::from_ref(&self.value).cast::<T>() }
     }
 
     /// Returns a mutable reference to the current value.
     ///
     /// Note: This does NOT notify listeners. Call `notify()` manually if
     /// needed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if an internal ownership invariant is violated.
     #[inline]
     pub const fn value_mut(&mut self) -> &mut T {
-        self.value
-            .as_mut()
-            .expect("BUG: a live ValueNotifier owns its value")
+        // SAFETY: `ManuallyDrop<T>` is `#[repr(transparent)]` over an initialised `T` while `self`
+        // is live, and `&mut self` grants exclusive access.
+        unsafe { &mut *std::ptr::from_mut(&mut self.value).cast::<T>() }
     }
 
     /// Consumes the notifier and returns the inner value.
@@ -557,22 +558,23 @@ impl<T> ValueNotifier<T> {
     /// # Panics
     ///
     /// Propagates a panic while disposing or retiring the listener channel.
-    /// Panics if an internal ownership invariant is violated.
     #[must_use]
     #[inline]
-    pub fn into_value(mut self) -> T {
-        let mut retiring = self.extract_owned();
-        retiring
-            .notifier
-            .as_ref()
-            .expect("BUG: extraction owns the listener channel")
-            .dispose();
+    pub fn into_value(self) -> T {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` inhibits `ValueNotifier::drop`, so both initialised fields are moved out
+        // once here. `value` sits in a stack binding before `notifier`, so if `dispose` unwinds,
+        // `notifier` drops first and `value` drops second.
+        let (value, notifier) = unsafe {
+            (
+                ManuallyDrop::take(&mut this.value),
+                ManuallyDrop::take(&mut this.notifier),
+            )
+        };
+        notifier.dispose();
         // Keep the value under custody until every channel owner has retired.
-        drop(retiring.notifier.take());
-        retiring
-            .value
-            .take()
-            .expect("BUG: extraction owns the value")
+        drop(notifier);
+        value
     }
 
     /// Replaces the value and returns the old value.

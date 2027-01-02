@@ -181,7 +181,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             "input.inject",
             json!({
                 "window": "w5", "actions": { "sources": [{ "type": "text", "text": "w5" }] },
-                "nothing": null,
+                "via": null,
             }),
         ),
         ok(2, json!({})),
@@ -195,7 +195,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             "let window = t.window();",
             "call_by_name(t.connection_mut(), \"input.inject\", serde_json::json!({\"actions\": \
              {\"sources\": [{\"text\": \"w5\", \"type\": \"text\"}]}, \
-             \"nothing\": null, \"window\": window})).expect(\"it is answered\");",
+             \"via\": null, \"window\": window})).expect(\"it is answered\");",
         ],
         "only the field the schema says holds a window is the test's own: {marked}"
     );

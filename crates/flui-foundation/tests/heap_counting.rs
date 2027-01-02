@@ -198,3 +198,50 @@ fn a_queue_of_retired_values_asks_for_what_waits_and_gives_it_back() {
 fn a_binary_with_another_allocator_says_nothing_of_what_it_holds() {
     assert_eq!(flui_foundation::heap::held(), None);
 }
+
+/// A request the system allocator refuses returns no block, so it adds nothing to the thread's
+/// allocation count, live bytes, largest block or peak live bytes.
+///
+/// Red-check: count `alloc` even when `INNER.alloc` returned null.
+/// ```diff
+/// src/testing/heap.rs
+///          let ptr = unsafe { INNER.alloc(layout) };
+/// -        if inner.is_some() && !ptr.is_null() {
+/// +        if inner.is_some() {
+/// ```
+///
+/// Red-check: count `alloc_zeroed` even when `INNER.alloc_zeroed` returned null.
+/// ```diff
+/// src/testing/heap.rs
+///          let ptr = unsafe { INNER.alloc_zeroed(layout) };
+/// -        if inner.is_some() && !ptr.is_null() {
+/// +        if inner.is_some() {
+/// ```
+#[test]
+fn a_refused_allocation_leaves_counts_and_peaks_at_zero() {
+    use std::alloc::{Allocator, Global, Layout};
+
+    let impossible =
+        Layout::from_size_align(isize::MAX as usize - 7, 8).expect("aligned below isize::MAX");
+
+    let (counts, (peak, (largest, ()))) = HeapCounts::during(|| {
+        peak_live_bytes_during(|| {
+            largest_allocation_during(|| {
+                assert!(black_box(Global.allocate(impossible)).is_err());
+                assert!(black_box(Global.allocate_zeroed(impossible)).is_err());
+            })
+        })
+    });
+
+    assert_eq!(
+        counts,
+        HeapCounts {
+            allocations: 0,
+            reallocations: 0,
+            allocated_bytes: 0,
+            live_bytes: 0,
+        }
+    );
+    assert_eq!(largest, 0);
+    assert_eq!(peak, 0);
+}

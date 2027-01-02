@@ -1,0 +1,35 @@
+error[E0080]: evaluation panicked: Fin::<N>::at::<I>() requires the child index I to be strictly below N
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:10:35
+   |
+10 | const OUT_OF_BOUNDS_FIN: Fin<2> = Fin::<2>::at::<2>();
+   |                                   ^^^^^^^^^^^^^^^^^^^ evaluation of `OUT_OF_BOUNDS_FIN` failed here
+
+error[E0080]: evaluation panicked: Range<MIN, MAX> requires MIN <= MAX
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:11:37
+   |
+11 | const INVERTED_RANGE: Range<5, 2> = Range::<5, 2>::new();
+   |                                     ^^^^^^^^^^^^^^^^^^^^ evaluation of `INVERTED_RANGE` failed here
+
+error[E0080]: evaluation panicked: Exact<N> requires N >= 1; use Leaf for a 0-child render object
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:12:30
+   |
+12 | const ZERO_EXACT: Exact<0> = Exact::<0>::new();
+   |                              ^^^^^^^^^^^^^^^^^ evaluation of `ZERO_EXACT` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:19:9
+   |
+19 |         OUT_OF_BOUNDS_FIN,
+   |         ^^^^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:20:9
+   |
+20 |         INVERTED_RANGE,
+   |         ^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/ui/arity_and_fin_bounds_are_checked_in_const.rs:21:9
+   |
+21 |         ZERO_EXACT,
+   |         ^^^^^^^^^^

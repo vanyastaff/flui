@@ -124,6 +124,7 @@ impl WrittenDefinitions {
         });
         let_marks(&mut schema);
         rewrite(&mut schema, Of::Params);
+        strip_nested_closed_objects(&mut schema);
         self.refer(&mut schema, &row.method().tool_name());
         // The type's own description says what the tool's does.
         let entries = schema
@@ -265,6 +266,31 @@ fn rewrite(schema: &mut Value, of: Of) {
             rewrite_object(entries, of);
         }
         Value::Array(items) => items.iter_mut().for_each(|item| rewrite(item, of)),
+        _ => {}
+    }
+}
+
+/// Drops `"additionalProperties": false` from plain nested struct objects before the tool's root
+/// input object marks itself closed: `serde` refuses unknown fields at deserialization, while
+/// `join_members` unions (which carry `minProperties`/`maxProperties`) keep their closure marker.
+fn strip_nested_closed_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(entries) => {
+            if entries.get("additionalProperties") == Some(&Value::Bool(false))
+                && !entries.contains_key("minProperties")
+                && !entries.contains_key("maxProperties")
+            {
+                entries.remove("additionalProperties");
+            }
+            for value in entries.values_mut() {
+                strip_nested_closed_objects(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_nested_closed_objects(item);
+            }
+        }
         _ => {}
     }
 }

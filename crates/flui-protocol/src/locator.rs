@@ -21,7 +21,12 @@ use crate::wire::{CheckedState, Role};
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "match", rename_all = "snake_case", remote = "Self")
+    serde(
+        tag = "match",
+        rename_all = "snake_case",
+        remote = "Self",
+        deny_unknown_fields
+    )
 )]
 #[cfg_attr(
     feature = "schemars",
@@ -109,6 +114,10 @@ impl<'de> serde::Deserialize<'de> for TextMatch {
 /// The schema of a [`TextMatch`] with the bare string it also reads: one more of the forms it is one of, so
 /// that what an older schema said of the others still stands.
 #[cfg(feature = "schemars")]
+#[expect(
+    clippy::expect_used,
+    reason = "schemars emits an internally tagged enum schema with a oneOf array"
+)]
 fn or_the_whole_text(schema: &mut schemars::Schema) {
     let text = schemars::json_schema!({
         "type": "string",
@@ -206,7 +215,11 @@ impl TextMatch {
 
 /// The states a locator or an expectation requires; a state left `None` is not compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct StateFilter {
@@ -278,7 +291,11 @@ pub enum Pick {
 ///
 /// Built from one criterion and refined: `Locator::role(Role::Button).name("Increment")`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Locator {
@@ -569,7 +586,7 @@ impl Locator {
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(rename_all = "snake_case", deny_unknown_fields)
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
@@ -601,7 +618,11 @@ impl From<Locator> for Target {
 
 /// `element.locate`: the elements a locator matches now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LocateParams {
@@ -684,7 +705,11 @@ impl Matches {
 
 /// `element.locator`: the element to find a locator for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LocatorParams {
@@ -712,9 +737,142 @@ impl LocatorParams {
 #[non_exhaustive]
 pub struct DerivedLocator {
     /// The locator.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "deserialize_open_locator")
+    )]
     pub locator: Locator,
     /// The revision of the window's tree it was derived on.
     pub revision: TreeRevision,
+}
+
+#[cfg(feature = "serde")]
+fn deserialize_open_locator<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Locator, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "match", rename_all = "snake_case", remote = "TextMatch")]
+    enum OpenTextMatchTag {
+        Exact {
+            text: String,
+            #[serde(default)]
+            ignore_case: bool,
+        },
+        Contains {
+            text: String,
+            #[serde(default)]
+            ignore_case: bool,
+        },
+        Prefix {
+            text: String,
+            #[serde(default)]
+            ignore_case: bool,
+        },
+    }
+
+    struct OpenTextMatch(TextMatch);
+
+    impl<'de> serde::Deserialize<'de> for OpenTextMatch {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct OpenVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for OpenVisitor {
+                type Value = OpenTextMatch;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a string or a tagged text match object")
+                }
+
+                fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                    Ok(OpenTextMatch(TextMatch::exact(text)))
+                }
+
+                fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
+                    Ok(OpenTextMatch(TextMatch::exact(text)))
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    OpenTextMatchTag::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                        .map(OpenTextMatch)
+                }
+            }
+
+            d.deserialize_any(OpenVisitor)
+        }
+    }
+
+    #[derive(serde::Deserialize, Default)]
+    struct OpenStateFilter {
+        #[serde(default)]
+        checked: Option<CheckedState>,
+        #[serde(default)]
+        disabled: Option<bool>,
+        #[serde(default)]
+        focused: Option<bool>,
+        #[serde(default)]
+        expanded: Option<bool>,
+        #[serde(default)]
+        selected: Option<bool>,
+    }
+
+    impl From<OpenStateFilter> for StateFilter {
+        fn from(open: OpenStateFilter) -> Self {
+            Self {
+                checked: open.checked,
+                disabled: open.disabled,
+                focused: open.focused,
+                expanded: open.expanded,
+                selected: open.selected,
+            }
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OpenLocator {
+        #[serde(default)]
+        window: Option<WindowId>,
+        #[serde(default)]
+        root: bool,
+        #[serde(default)]
+        role: Option<Role>,
+        #[serde(default)]
+        name: Option<OpenTextMatch>,
+        #[serde(default)]
+        value: Option<OpenTextMatch>,
+        #[serde(default)]
+        description: Option<OpenTextMatch>,
+        #[serde(default)]
+        identifier: Option<String>,
+        #[serde(default)]
+        state: OpenStateFilter,
+        #[serde(default)]
+        within: Option<Box<Self>>,
+        #[serde(default)]
+        has: Option<Box<Self>>,
+        #[serde(default)]
+        pick: Pick,
+    }
+
+    impl From<OpenLocator> for Locator {
+        fn from(open: OpenLocator) -> Self {
+            Self {
+                window: open.window,
+                root: open.root,
+                role: open.role,
+                name: open.name.map(|m| m.0),
+                value: open.value.map(|m| m.0),
+                description: open.description.map(|m| m.0),
+                identifier: open.identifier,
+                state: open.state.into(),
+                within: open.within.map(|inner| Box::new((*inner).into())),
+                has: open.has.map(|inner| Box::new((*inner).into())),
+                pick: open.pick,
+            }
+        }
+    }
+
+    <OpenLocator as serde::Deserialize>::deserialize(d).map(Into::into)
 }
 
 impl DerivedLocator {

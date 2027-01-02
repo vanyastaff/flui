@@ -131,8 +131,8 @@ serde = ["dep:serde"]
 ## body in a process of its own `testing::child`, the
 ## counting global allocator `testing::heap::CountingAllocator` and the writer of a seam's
 ## record `testing::seam::Record` (ADR-0406). It also gates a lease from a table of seals
-## of a test's own and what a test builds on it: `SealPool::lease`, `SealedGenSlots::on` and
-## `SealedGenSlots::seed_count` (ADR-0565 §3).
+## of a test's own and what a test builds on it: `GenSlots::seed_generation`,
+## `SealPool::lease`, `SealedGenSlots::on` and `SealedGenSlots::seed_count` (ADR-0565 §3).
 testing = []
 ## `testing::heap::CountingAllocator` forwards to DHAT's allocator, which records the stack
 ## of each allocation while a profiler runs (`flui-testing`'s `dhat` feature turns it on).

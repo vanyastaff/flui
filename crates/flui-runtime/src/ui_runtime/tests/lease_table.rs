@@ -1450,9 +1450,13 @@ fn a_holders_end_answers_every_request_it_parked_gone() {
     let mut act = lease
         .call::<method::ElementScrollIntoView>(
             serde_json::from_value(serde_json::json!({
-                "window": at,
-                "target": { "locator": { "name": { "match": "exact", "text": "Nowhere" } } },
-                "options": { "timeout_ms": 60_000 },
+                "target": {
+                    "locator": {
+                        "window": at,
+                        "name": { "match": "exact", "text": "Nowhere" },
+                    }
+                },
+                "timeout_ms": 60_000,
             }))
             .expect("the parameters a client writes"),
         )

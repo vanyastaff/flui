@@ -34,6 +34,13 @@ const _: () = assert!(
     SEAL_BITS + COUNT_BITS + SEALED_SLOT_BITS == 63,
     "a sealed key fills the 63 bits below the domain bit"
 );
+const _: () = assert!(
+    size_of::<Option<Count>>() == size_of::<u32>(),
+    "an optional count keeps the 4-byte niche layout of NonZeroU32"
+);
+
+#[cfg(kani)]
+mod proofs;
 
 /// Where a key's seal starts.
 pub(crate) const SEAL_SHIFT: u32 = COUNT_BITS + SEALED_SLOT_BITS;
@@ -383,30 +390,38 @@ impl<T: SealedDomain> SealedGenSlots<T> {
         Ok(GenId::sealed(self.seal(), first, slot))
     }
 
+    /// Whether `id` names an occupied slot whose live count is `occupant`.
+    ///
+    /// `Some(count)` matches only when `id` carries this ledger's seal and
+    /// `count`; `None` (a vacant or retired slot), a fixture id (seal 0) and an
+    /// id of another seal match nothing
+    /// (`[kani: holds_matches_only_the_live_occupant_of_this_seal]`).
+    #[inline]
+    #[must_use]
+    pub fn holds(&self, occupant: Option<Count>, id: GenId<T>) -> bool {
+        holds_under_seal(self.seal_word, occupant, id.word())
+    }
+
     /// Whether the slot `id` names carries `id`'s seal and count: the compare
-    /// of [`Self::count_of`] against the count this ledger stores, for an
-    /// arena that keeps no header of its own.
+    /// of [`Self::holds`] against the count this ledger stores, for an arena
+    /// that keeps no header of its own.
     #[inline]
     #[must_use]
     pub fn carries(&self, id: GenId<T>) -> bool {
         let slot = (id.word() & SEALED_SLOT_MASK) as u32;
-        self.counts
-            .get(slot)
-            .is_some_and(|count| u64::from(count.get()) == self.count_of(id))
+        self.holds(self.counts.get(slot), id)
     }
 
     /// The count `id` carries under this ledger's seal, read from the id
     /// alone. For an id of this ledger it is the id's count, at least 1. The
     /// XOR clears this ledger's seal from the id's word and leaves a bit above
     /// the count for any other seal, seal 0 of a fixture id among them, so for
-    /// such an id the value is above [`Count::LAST`] and never 0. An arena that
-    /// keeps its occupant's count beside each slot, 0 while it has none,
-    /// resolves an id by comparing that count with this value: no empty slot
-    /// and no foreign id passes (ADR-0565 §2).
+    /// such an id the value is above [`Count::LAST`] and never 0
+    /// (`[kani: holds_matches_only_the_live_occupant_of_this_seal]`).
     #[inline]
     #[must_use]
     pub fn count_of(&self, id: GenId<T>) -> u64 {
-        (id.word() ^ self.seal_word) >> SEALED_SLOT_BITS
+        count_under_seal(self.seal_word, id.word())
     }
 
     /// The id of `slot` at the count the ledger carries for it, or `None`
@@ -486,4 +501,22 @@ impl<T: SealedDomain> SealedGenSlots<T> {
         self.counts.seed(slot, count, first);
         self.lease.raise(count);
     }
+}
+
+/// Pure 64-bit count extraction under `seal_word` (`seal << SEAL_SHIFT`).
+#[inline]
+const fn count_under_seal(seal_word: u64, id_word: u64) -> u64 {
+    (id_word ^ seal_word) >> SEALED_SLOT_BITS
+}
+
+/// Pure 64-bit occupancy match under `seal_word`: `None` lowers to `0` through
+/// [`Count`]'s `NonZeroU32` niche, so one integer compare rejects vacant slots,
+/// retired slots, fixture ids and ids of every other seal.
+#[inline]
+const fn holds_under_seal(seal_word: u64, occupant: Option<Count>, id_word: u64) -> bool {
+    let stored = match occupant {
+        Some(count) => count.get() as u64,
+        None => 0,
+    };
+    stored == count_under_seal(seal_word, id_word)
 }

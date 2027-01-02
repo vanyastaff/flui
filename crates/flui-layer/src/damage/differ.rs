@@ -4,10 +4,8 @@
 
 use std::ops::Range;
 
-use rustc_hash::FxHashMap;
-
 use flui_foundation::geometry::{Matrix4, Rect};
-use flui_foundation::{LayerId, RenderId};
+use flui_foundation::{LayerId, RenderId, SlotIndex, SlotKey};
 use flui_painting::DamageExtent;
 use flui_painting::paint::ImageFilter;
 
@@ -115,15 +113,31 @@ impl LayerDiffer {
         self.previous.clear();
     }
 
-    /// How many boundary records the differ holds from the previous frame —
+    /// How many boundary records the differ holds from the previous frame,
     /// zero with the mode off.
     #[must_use]
     pub fn retained_boundaries(&self) -> usize {
         if self.has_previous {
-            self.previous.boundaries.len()
+            self.previous.records.len()
         } else {
             0
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn max_index_capacity(&self) -> usize {
+        self.previous
+            .index
+            .capacity()
+            .max(self.current.index.capacity())
+    }
+
+    #[cfg(test)]
+    pub(super) fn max_records_capacity(&self) -> usize {
+        self.previous
+            .records
+            .capacity()
+            .max(self.current.records.capacity())
     }
 
     /// What the effects of the frames read and wrote as the last [`Self::diff`] that found damage
@@ -152,6 +166,11 @@ impl LayerDiffer {
             (true, true) => {
                 let region = compare(&self.previous, &self.current, full_above, &mut self.scratch);
                 std::mem::swap(&mut self.previous, &mut self.current);
+                self.current.reclaim_retired(
+                    self.previous.records.len(),
+                    self.previous.max_slot,
+                    self.previous.indexed,
+                );
                 region
             }
             (false, true) => {
@@ -173,6 +192,14 @@ impl LayerDiffer {
     }
 }
 
+/// Below or at this count, [`Frame`] scans [`Frame::records`] linearly without allocating a dense
+/// [`SlotIndex`]; above it, lookups promote to O(1) slot indexing.
+const LINEAR_BOUNDARIES: usize = 32;
+
+/// Post-burst capacity threshold above which an idle or sparse [`Frame`] gives its spare slot and
+/// record buffers back to the heap.
+const IDLE_BOUNDARY_CAP: usize = 1024;
+
 /// One frame's records.
 #[derive(Debug)]
 struct Frame {
@@ -184,9 +211,17 @@ struct Frame {
     effects: Vec<Layer>,
     /// Contiguous root-first effect indices sliced by [`Record::effects`].
     boundary_effects: Vec<usize>,
-    /// Stamped boundaries in pre-order (paint order, back to front).
-    boundary_order: Vec<RenderId>,
-    boundaries: FxHashMap<RenderId, Record>,
+    /// Stamped boundaries in pre-order (paint order, back to front); a record's index in this
+    /// slice is its paint order.
+    records: Vec<Record>,
+    /// Dense `RenderId` slot-to-order side table once `records` exceeds [`LINEAR_BOUNDARIES`].
+    index: SlotIndex<RenderId>,
+    /// Overflow list for distinct `RenderId`s that share a slot index in indexed mode.
+    collisions: Vec<(RenderId, usize)>,
+    /// Whether this frame promoted to [`Frame::index`] (`records.len() > LINEAR_BOUNDARIES`).
+    indexed: bool,
+    /// Largest `RenderId::slot()` recorded during this frame.
+    max_slot: usize,
     /// Content no token vouches for, in surface pixels.
     volatile: Option<Rect<f64>>,
     /// What each filter of the frame reads and writes ([`read_closure`](super::closure::read_closure)).
@@ -233,6 +268,7 @@ impl ForegroundFilter {
 /// One stamped layer.
 #[derive(Debug)]
 struct Record {
+    render_id: RenderId,
     content: ContentToken,
     /// Surface transform of the stamped layer's children.
     transform: Matrix4,
@@ -242,9 +278,6 @@ struct Record {
     /// The pixels the boundary's own content can reach: its subtree minus
     /// every nested boundary's.
     region: Option<Rect<f64>>,
-    /// Position in the frame's paint order among stamped layers (the walk
-    /// is a pre-order, back to front).
-    order: usize,
 }
 
 /// How far a subtree's content can reach.
@@ -266,7 +299,8 @@ struct Ctx {
     reach: Reach,
     /// Head of this layer's effect chain in the walk's chain vector.
     effects: Option<usize>,
-    owner: Option<RenderId>,
+    /// Index into [`Frame::records`] of the innermost enclosing stamped boundary.
+    owner: Option<usize>,
     volatile: bool,
     /// The innermost foreground image filter above this layer, as an index
     /// into the walk's filter list.
@@ -280,20 +314,147 @@ impl Frame {
             root: RenderId::new(1),
             effects: Vec::new(),
             boundary_effects: Vec::new(),
-            boundary_order: Vec::new(),
-            boundaries: FxHashMap::default(),
+            records: Vec::new(),
+            index: SlotIndex::default(),
+            collisions: Vec::new(),
+            indexed: false,
+            max_slot: 0,
             volatile: None,
             closures: Closures::default(),
         }
     }
 
     fn clear(&mut self) {
+        if self.index.capacity() > 0 {
+            if !self.indexed
+                || (self.index.capacity() > IDLE_BOUNDARY_CAP
+                    && self.max_slot.saturating_add(1) <= self.index.capacity() / 4)
+            {
+                self.index = SlotIndex::default();
+            } else {
+                self.index
+                    .remove_all(self.records.iter().map(|record| record.render_id));
+            }
+        }
+        self.collisions.clear();
+        if self.collisions.capacity() > LINEAR_BOUNDARIES {
+            self.collisions.shrink_to(LINEAR_BOUNDARIES);
+        }
+        self.indexed = false;
+        self.max_slot = 0;
+        self.records.clear();
+        if self.records.capacity() > IDLE_BOUNDARY_CAP {
+            self.records.shrink_to(IDLE_BOUNDARY_CAP);
+        }
         self.effects.clear();
         self.boundary_effects.clear();
-        self.boundary_order.clear();
-        self.boundaries.clear();
         self.volatile = None;
         self.closures.clear();
+    }
+
+    /// Releases burst capacity held by a retired `previous` buffer right after `swap` when the
+    /// active scene dropped back to linear mode or a much smaller slot span.
+    fn reclaim_retired(
+        &mut self,
+        active_records: usize,
+        active_max_slot: usize,
+        active_indexed: bool,
+    ) {
+        if !active_indexed
+            || (self.index.capacity() > IDLE_BOUNDARY_CAP
+                && active_max_slot.saturating_add(1) <= self.index.capacity() / 4)
+        {
+            self.index = SlotIndex::default();
+        }
+        if self.records.capacity() > IDLE_BOUNDARY_CAP && active_records <= IDLE_BOUNDARY_CAP / 2 {
+            self.records.clear();
+            self.records.shrink_to(IDLE_BOUNDARY_CAP);
+        }
+    }
+
+    #[inline]
+    fn find(&self, id: RenderId) -> Option<(usize, &Record)> {
+        if !self.indexed {
+            return self
+                .records
+                .iter()
+                .enumerate()
+                .find(|(_, record)| record.render_id == id);
+        }
+        if let Some(order) = self
+            .index
+            .find(&self.records, id, |record| record.render_id)
+        {
+            return Some((order, &self.records[order]));
+        }
+        let &(_, order) = self.collisions.iter().find(|&&(cid, _)| cid == id)?;
+        Some((order, &self.records[order]))
+    }
+
+    #[inline]
+    fn get(&self, id: RenderId) -> Option<&Record> {
+        self.find(id).map(|(_, record)| record)
+    }
+
+    fn promote_index(&mut self) {
+        if self.index.capacity() > IDLE_BOUNDARY_CAP
+            && self.max_slot.saturating_add(1) <= self.index.capacity() / 4
+        {
+            self.index = SlotIndex::default();
+        }
+        self.collisions.clear();
+        for order in 0..self.records.len() {
+            let entry_id = self.records[order].render_id;
+            if self
+                .index
+                .occupant(&self.records, entry_id, |entry| entry.render_id)
+                .is_none()
+            {
+                self.index.insert(entry_id, order);
+            } else {
+                self.collisions.push((entry_id, order));
+            }
+        }
+        self.indexed = true;
+    }
+
+    fn insert_record(&mut self, record: Record) -> Option<usize> {
+        let id = record.render_id;
+        if !self.indexed {
+            if self.records.iter().any(|existing| existing.render_id == id) {
+                return None;
+            }
+            self.max_slot = self.max_slot.max(id.slot());
+            let order = self.records.len();
+            self.records.push(record);
+            if self.records.len() > LINEAR_BOUNDARIES {
+                self.promote_index();
+            }
+            return Some(order);
+        }
+        match self
+            .index
+            .occupant(&self.records, id, |entry| entry.render_id)
+        {
+            None => {
+                self.max_slot = self.max_slot.max(id.slot());
+                let order = self.records.len();
+                self.index.insert(id, order);
+                self.records.push(record);
+                Some(order)
+            }
+            Some(order) if self.records[order].render_id == id => None,
+            Some(_) => {
+                if self.collisions.iter().any(|&(cid, _)| cid == id) {
+                    return None;
+                }
+                self.max_slot = self.max_slot.max(id.slot());
+                let order = self.records.len();
+                self.collisions.push((id, order));
+                self.records.push(record);
+                Some(order)
+            }
+        }
     }
 
     /// Walks `tree` once into `self`; `false` when its boundaries cannot be
@@ -407,23 +568,17 @@ impl Frame {
 
             if let Some(stamp) = tree.stamp(id) {
                 let render_id = stamp.render_id();
-                if self.boundaries.contains_key(&render_id) {
-                    return false;
-                }
-                let order = self.boundaries.len();
                 let effects = materialize_into(chain, ctx.effects, &mut self.boundary_effects);
-                self.boundary_order.push(render_id);
-                self.boundaries.insert(
+                let Some(order) = self.insert_record(Record {
                     render_id,
-                    Record {
-                        content: stamp.content().clone(),
-                        transform: ctx.transform,
-                        effects,
-                        region: None,
-                        order,
-                    },
-                );
-                ctx.owner = Some(render_id);
+                    content: stamp.content().clone(),
+                    transform: ctx.transform,
+                    effects,
+                    region: None,
+                }) else {
+                    return false;
+                };
+                ctx.owner = Some(order);
             }
 
             // Whether this extent is cut by the clips above it. The renderer
@@ -492,7 +647,8 @@ impl Frame {
                 filters[filter].input = Some(join(filters[filter].input, input));
             }
             if let Some(rect) = extent.and_then(|extent| place(extent, past, &ctx, full, clipped)) {
-                if let Some(record) = ctx.owner.and_then(|owner| self.boundaries.get_mut(&owner)) {
+                if let Some(owner) = ctx.owner {
+                    let record = &mut self.records[owner];
                     record.region = Some(join(record.region, rect));
                 }
                 if ctx.volatile {
@@ -513,6 +669,9 @@ impl Frame {
                 filters[parent].input = Some(join(filters[parent].input, draws));
             }
         }
+        if !self.indexed && self.index.capacity() > 0 {
+            self.index = SlotIndex::default();
+        }
         true
     }
 }
@@ -531,10 +690,8 @@ fn compare(
     if previous.root != current.root {
         return rebuilt;
     }
-    let (Some(old_root), Some(new_root)) = (
-        previous.boundaries.get(&previous.root),
-        current.boundaries.get(&current.root),
-    ) else {
+    let (Some(old_root), Some(new_root)) = (previous.get(previous.root), current.get(current.root))
+    else {
         return rebuilt;
     };
     if !same_placement(previous, old_root, current, new_root) {
@@ -547,8 +704,8 @@ fn compare(
             damage = Some(join(damage, rect));
         }
     };
-    for (render_id, new) in &current.boundaries {
-        match previous.boundaries.get(render_id) {
+    for new in &current.records {
+        match previous.get(new.render_id) {
             None => add(new.region),
             Some(old) => {
                 if old.content != new.content || !same_placement(previous, old, current, new) {
@@ -558,8 +715,8 @@ fn compare(
             }
         }
     }
-    for (render_id, old) in &previous.boundaries {
-        if !current.boundaries.contains_key(render_id) {
+    for old in &previous.records {
+        if current.get(old.render_id).is_none() {
             add(old.region);
         }
     }
@@ -610,8 +767,8 @@ fn compare(
 /// member's regions repaints every pixel the two share. Boundaries added or
 /// removed shift no one: only relative order among kept ones counts.
 ///
-/// [`Frame::boundary_order`] already holds `current`'s boundaries in exact
-/// paint order (`0..N`), so collecting kept boundaries needs no sort.
+/// [`Frame::records`] already holds `current`'s boundaries in exact paint
+/// order (`0..N`), so collecting kept boundaries needs no sort.
 fn add_moved_in_paint_order(
     previous: &Frame,
     current: &Frame,
@@ -620,13 +777,10 @@ fn add_moved_in_paint_order(
 ) {
     let kept = &mut scratch.kept;
     kept.clear();
-    for &render_id in &current.boundary_order {
-        if let (Some(old), Some(new)) = (
-            previous.boundaries.get(&render_id),
-            current.boundaries.get(&render_id),
-        ) {
+    for new in &current.records {
+        if let Some((old_order, old)) = previous.find(new.render_id) {
             kept.push(KeptBoundary {
-                old_order: old.order,
+                old_order,
                 old_region: old.region,
                 new_region: new.region,
             });

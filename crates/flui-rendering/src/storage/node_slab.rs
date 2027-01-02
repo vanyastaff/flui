@@ -14,12 +14,11 @@
 //! holds the one a slot's occupant was given, or, while the slot is vacant, the one its next id
 //! will carry. Emptying a slot commits the ledger's step, so every id of the old occupant goes
 //! stale. A slot at [`Count::LAST`] has no step: its removal closes it ([`SlotState::Retired`])
-//! and it never returns to the free list. The header holds the occupant's count and is 0 without
-//! one. A resolve compares it with [`SealedGenSlots::count_of`] the id, integer against integer:
-//! that value is the id's count for an id of this ledger, and above every count, never 0, for an
-//! id of another owner or a fixture id, so an id names a node exactly while the header holds the
-//! count it carries under the slab's seal, and no empty header equals any id. That one comparison,
-//! in the slot the node is in, is the whole check of a resolve.
+//! and it never returns to the free list. The header holds the occupant's count as a 4-byte
+//! `Option<Count>` (`None` without an occupant). A resolve asks [`SealedGenSlots::holds`]:
+//! `None` lowers to 0 and compares against [`SealedGenSlots::count_of`] the id, which is the id's
+//! count for an id of this ledger and above every count, never 0, for an id of another owner or a
+//! fixture id. One comparison in the slot the node is in is the whole check of a resolve.
 //!
 //! # Lease invariants
 //!
@@ -44,7 +43,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-use flui_foundation::generation::{SealedGenSlots, SlotName};
+use flui_foundation::generation::{Count, SealedGenSlots, SlotName};
 use flui_foundation::{PagedVec, RenderId, markers};
 
 use super::node::{RemovedNode, RenderNode};
@@ -69,10 +68,11 @@ enum SlotState {
 }
 
 struct Slot {
-    /// The count of the occupant, 0 while the state is not [`SlotState::Occupied`]: what an id is
-    /// checked against, readable while the state is borrowed. Set at insert and cleared at
-    /// vacate, through `&mut NodeSlab` alone. A count is at least 1, so 0 is no occupant's.
-    occupant: u32,
+    /// The count of the occupant, `None` while the state is not [`SlotState::Occupied`]: what an
+    /// id is checked against, readable while the state is borrowed. Set at insert and cleared at
+    /// vacate, through `&mut NodeSlab` alone. `Count` wraps `NonZeroU32`, so `Option<Count>` stays
+    /// 4 bytes with `None` represented as 0.
+    occupant: Option<Count>,
     /// Set while an [`EnteredNode`] of the slot lives.
     in_flight: Cell<bool>,
     /// The occupant's parent, written by [`NodeSlab::set_parent`] alone. It lives here and not in
@@ -96,7 +96,7 @@ impl Slot {
     /// An occupied slot for `node`, whose id the ledger minted as `id`.
     fn occupied_by(id: RenderId, node: RenderNode) -> Self {
         Self {
-            occupant: id.name().count().get(),
+            occupant: Some(id.name().count()),
             in_flight: Cell::new(false),
             parent: Cell::new(None),
             index_in_parent: Cell::new(0),
@@ -106,15 +106,14 @@ impl Slot {
     }
 }
 
-/// Whether `id` names the node of `slot`: the header equals the count `id` carries under the
-/// ledger's seal, integer against integer, so an empty header (0) equals no id and an id of
-/// another seal, whose value is above every count, equals no header. The one check every resolve
-/// makes.
+/// Whether `id` names the node of `slot`: [`SealedGenSlots::holds`] compares the niche-packed
+/// `Option<Count>` header against the count `id` carries under the ledger's seal, so an empty
+/// header (`None`) equals no id and an id of another seal equals no header.
 #[inline]
 fn holds(slot: &Slot, ledger: &Ledger, id: RenderId) -> bool {
-    let held = u64::from(slot.occupant) == ledger.count_of(id);
+    let held = ledger.holds(slot.occupant, id);
     #[cfg(any(test, feature = "testing"))]
-    if !held && slot.occupant != 0 {
+    if !held && slot.occupant.is_some() {
         refuse_a_fixture_that_names_an_occupant(ledger, id);
     }
     held
@@ -261,7 +260,7 @@ impl NodeSlab {
                 unreachable!("BUG: the free list names a slot that is not vacant");
             };
             *slot.state.get_mut() = SlotState::Occupied(node);
-            slot.occupant = id.name().count().get();
+            slot.occupant = Some(id.name().count());
             self.free_head = next_free;
             id
         } else {
@@ -312,7 +311,7 @@ impl NodeSlab {
             return None;
         };
         debug_assert!(
-            slot.occupant != 0,
+            slot.occupant.is_some(),
             "BUG: an occupied state names its occupant"
         );
         let link =
@@ -327,7 +326,7 @@ impl NodeSlab {
         let removed = node.take_remains();
         // The node drops in its slot, with nothing of the user's left in it.
         *slot.state.get_mut() = emptied;
-        slot.occupant = 0;
+        slot.occupant = None;
         slot.parent.set(None);
         slot.in_flight.set(false);
         slot.in_teardown.set(false);
@@ -759,7 +758,7 @@ mod tests {
                 assert_eq!(lease.parent(id), None);
             }
             let header = &slab.slots[slot as usize];
-            assert_eq!(header.occupant, 0, "the empty header stays empty");
+            assert_eq!(header.occupant, None, "the empty header stays empty");
             assert_eq!(header.parent.get(), None, "no parent reached the header");
         }
 

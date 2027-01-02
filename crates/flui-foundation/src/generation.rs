@@ -107,11 +107,16 @@ impl<V: SlotStep> SlotCounter<V> {
     }
 
     /// Writes `value` into `slot`, growing the counter with `fill` up to it.
+    #[cfg(any(test, feature = "testing"))]
     fn seed(&mut self, slot: u32, value: V, fill: V) {
-        if slot as usize >= self.live.len() {
-            self.live.resize(slot as usize + 1, fill);
+        let index = usize::try_from(slot).expect("BUG: a slot index fits in usize");
+        let needed = index
+            .checked_add(1)
+            .expect("BUG: a seeded slot count fits in usize");
+        if index >= self.live.len() {
+            self.live.resize(needed, fill);
         }
-        self.live[slot as usize] = value;
+        self.live[index] = value;
     }
 }
 
@@ -335,6 +340,8 @@ impl GenSlots {
     /// A seed names a generation a packed key carries: zero names no
     /// generation and a value above [`Generation::LAST`] sets the reserved
     /// domain bit; either names a broken test fixture.
+    #[cfg(any(test, feature = "testing"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
     pub fn seed_generation(&mut self, slot: u32, generation: u32) {
         let generation =
             NonZeroU32::new(generation).expect("BUG: a generation is named by a non-zero u32");
