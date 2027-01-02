@@ -191,8 +191,7 @@ impl RenderIcon {
         ))
     }
 
-    /// The painter with the glyph of the layout committed last, if there is a glyph and that
-    /// layout ended well.
+    /// Committed layout witness for the current glyph, if a glyph is set and laid out.
     fn shown(&self) -> Option<LaidOutText<'_>> {
         self.resolved_side.as_ref().and(self.painter.as_laid_out())
     }
@@ -384,11 +383,11 @@ impl RenderBox for RenderIcon {
     ) -> RenderResult<Option<f64>> {
         Ok(self
             .shown()
-            .map(|painter| Self::glyph_baseline(painter, self.glyph_offset, baseline)))
+            .map(|glyph| Self::glyph_baseline(glyph, self.glyph_offset, baseline)))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        if let Some(painter) = self.shown() {
+        if let Some(glyph) = self.shown() {
             if self.mirrored {
                 // Flip about the box's vertical centre: x -> width - x.
                 let size = ctx.size();
@@ -396,10 +395,10 @@ impl RenderBox for RenderIcon {
                 canvas.save();
                 canvas.translate(size.width, 0.0);
                 canvas.scale(-1.0, 1.0);
-                self.paint_glyph(painter, canvas);
+                self.paint_glyph(glyph, canvas);
                 canvas.restore();
             } else {
-                self.paint_glyph(painter, ctx.canvas());
+                self.paint_glyph(glyph, ctx.canvas());
             }
         }
     }

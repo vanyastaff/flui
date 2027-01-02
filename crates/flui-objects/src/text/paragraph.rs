@@ -1208,13 +1208,15 @@ impl RenderBox for RenderParagraph {
         let constraints = *ctx.constraints();
         let of_child = child_constraints(constraints.max_width);
         let boxes = lay_out_children(ctx, of_child, self.child_baselines())?;
-        ctx.text()?
+        let laid_size = ctx
+            .text()?
             .measurement()
             .placeholders(&boxes)
-            .layout(&mut self.painter, text_constraints(&constraints))?;
+            .layout_checked(&mut self.painter, text_constraints(&constraints))?
+            .size();
         self.place_inline_children(ctx);
         // The text's own size, then clamped into the box constraints.
-        let size = constraints.constrain(self.painter.size());
+        let size = constraints.constrain(laid_size);
         self.leaders_moved();
         self.publish_shown_links(size);
         self.publish_cut(size);
@@ -1336,10 +1338,10 @@ impl RenderBox for RenderParagraph {
             TextBaseline::Alphabetic => PainterBaseline::Alphabetic,
             TextBaseline::Ideographic => PainterBaseline::Ideographic,
         };
-        Ok(self.painter.has_layout().then(|| {
-            self.painter
-                .compute_distance_to_actual_baseline(painter_baseline)
-        }))
+        Ok(self
+            .painter
+            .as_laid_out()
+            .map(|laid| laid.compute_distance_to_actual_baseline(painter_baseline)))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

@@ -2047,16 +2047,18 @@ impl ExtentTree {
                     right_summary,
                 } = mutation
                 {
-                    let Node::Internal(old_internal) =
-                        std::mem::replace(&mut self.root, Node::new_leaf())
-                    else {
-                        unreachable!("BUG: matched internal root")
-                    };
+                    let old_internal = std::mem::replace(
+                        internal,
+                        InternalNode {
+                            children: Children::Leaves(Vec::new()),
+                            summaries: Vec::new(),
+                        },
+                    );
                     let left_summary = old_internal.summary();
-                    self.root = Node::Internal(InternalNode {
+                    *internal = InternalNode {
                         children: Children::Internals(vec![old_internal, right]),
                         summaries: vec![left_summary, right_summary],
-                    });
+                    };
                 }
                 old
             }

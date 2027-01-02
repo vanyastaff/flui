@@ -129,7 +129,8 @@ impl TextPainter {
     /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn placeholder_rect(&self, ordinal: PlaceholderOrdinal) -> Option<Rect<f64>> {
-        *self.placeholder_rects().get(ordinal.index())?
+        self.expect_laid_out("placeholder_rect")
+            .placeholder_rect(ordinal)
     }
 
     /// Where the committed layout put each measured placeholder of the text, in ordinal order:

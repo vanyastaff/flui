@@ -1,13 +1,16 @@
 //! [`LaidOutText`]: compile-time witness that a [`TextPainter`] holds a
 //! committed layout for its current text.
 //!
-//! Acquired through [`TextPainter::layout_checked`],
-//! [`TextMeasurement::layout_checked`](super::TextMeasurement::layout_checked),
-//! or [`TextPainter::as_laid_out`]. Holding a [`LaidOutText<'a>`] borrows the
-//! [`TextPainter`] immutably for `'a`, so layout-invalidating setters
+//! Acquired through [`TextPainter::as_laid_out`],
+//! [`TextPainter::layout_checked`], or
+//! [`TextMeasurement::layout_checked`](super::TextMeasurement::layout_checked).
+//! [`TextPainter::as_laid_out`] borrows `&'a TextPainter` immutably, while
+//! [`TextPainter::layout_checked`] and `TextMeasurement::layout_checked`
+//! extend `&'a mut TextPainter` for `'a` (exposing shared painter access via
+//! [`LaidOutText::painter`]). In both cases, layout-invalidating setters
 //! (`set_text`, `set_max_lines`, `mark_needs_layout`) cannot compile while the
-//! witness is live, and every metric, cursor, baseline and paint query runs
-//! without `Option` checks or panics.
+//! witness is live, and metric, cursor, baseline and paint queries run without
+//! unlaid-out state panics or fallible `Option` checks.
 
 #![deny(
     clippy::unwrap_used,
@@ -38,8 +41,8 @@ use crate::typography::{
 /// Borrowed proof that a [`TextPainter`] holds a valid committed layout for its
 /// current [`InlineSpan`].
 ///
-/// Every query on `LaidOutText` reads the committed layout directly without
-/// fallible `Option` checks or preconditions that could panic.
+/// Queries on `LaidOutText` read the committed layout directly without
+/// unlaid-out state panics or fallible `Option` checks.
 #[derive(Clone, Copy, Debug)]
 pub struct LaidOutText<'a> {
     pub(super) painter: &'a TextPainter,
@@ -249,6 +252,9 @@ impl<'a> LaidOutText<'a> {
     }
 
     /// Paints the laid-out text with additional ranged decorations.
+    ///
+    /// `ranges` must be sorted in text order and non-overlapping, matching
+    /// [`TextPainter::paint_with_decorations`].
     pub fn paint_with_decorations(
         self,
         canvas: &mut Canvas,
