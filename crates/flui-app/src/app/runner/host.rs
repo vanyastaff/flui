@@ -1035,7 +1035,9 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                         // writes ended; the headless host stands in for one.
                         #[cfg(not(target_arch = "wasm32"))]
                         release_finished_background_writes();
-                        first.contain(answer_settled_waits);
+                        if !first.is_held() && !commands.is_held() {
+                            first.contain(answer_settled_waits);
+                        }
                     }
                     commands.absorb(first);
                     commands.resume();
@@ -1058,7 +1060,8 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
     // The outgoing loop's raster host, whose GPU context retires below,
     // outside the composition-root borrow.
     let mut previous_raster_host = None;
-    let (previous, previous_owner_turn_wake, previous_host, previous_clipboard) =
+    let release_proxy = owner.proxy();
+    let (previous, previous_owner_turn_wake, previous_host, previous_clipboard, execution) =
         APP_RUNTIME.with(|slot| {
             let mut state = slot.borrow_mut();
             state.owner_install_generation = state
@@ -1075,6 +1078,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 std::mem::replace(&mut state.installed_host, super::InstalledHost::new());
             let previous_owner_turn_wake = state.owner_turn_wake.replace(owner_turn_wake);
             let previous = state.owner_platform.replace(std::rc::Rc::new(owner));
+            let execution = state.execution_arc();
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             {
                 state.loop_identity = identity;
@@ -1098,8 +1102,14 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 previous_owner_turn_wake,
                 previous_host,
                 previous_clipboard,
+                execution,
             )
         });
+    if let Some(execution) = execution {
+        execution.set_release_wake(Some(Arc::new(move || {
+            let _ = release_proxy.wake();
+        })));
+    }
     // Publish the new incarnation before retiring old callbacks and native
     // resources. No outgoing destructor runs under the composition-root borrow.
     let mut first = flui_foundation::panic::FirstPanic::new();
@@ -2106,7 +2116,7 @@ impl OwnerHostClearGuard {
 
 impl Drop for OwnerHostClearGuard {
     fn drop(&mut self) {
-        let (removed, owner_turn_wake, storage, windows) = APP_RUNTIME.with(|slot| {
+        let (removed, owner_turn_wake, storage, windows, execution) = APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
             if runtime.owner_install_generation == self.expected_generation {
                 // The thread's next loop may run on another clock.
@@ -2114,16 +2124,27 @@ impl Drop for OwnerHostClearGuard {
                 runtime.freeing_turn = super::FreeingTurn::default();
                 // Nor under another budget (`HeadlessRun`).
                 runtime.free_budget = std::cell::Cell::default();
+                let execution = runtime.execution_arc();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),
                     runtime.application.host_storage.take(),
                     std::mem::take(&mut runtime.window_routes),
+                    execution,
                 )
             } else {
-                (None, None, None, super::window_routes::RouteBook::default())
+                (
+                    None,
+                    None,
+                    None,
+                    super::window_routes::RouteBook::default(),
+                    None,
+                )
             }
         });
+        if let Some(execution) = execution {
+            execution.set_release_wake(None);
+        }
         // The loop's handles of its windows go before the platform that
         // made them.
         super::discard_contained(|| drop(windows));
@@ -2155,10 +2176,13 @@ pub(super) fn answer_settled_waits() {
     }
     let now = super::run_now();
     #[cfg(not(target_arch = "wasm32"))]
-    let durable_services = APP_RUNTIME.with(|slot| {
+    let Some(durable_services) = APP_RUNTIME.with(|slot| {
         slot.try_borrow_mut()
-            .map_or(0, |mut runtime| runtime.running_service_count())
-    });
+            .ok()
+            .map(|mut runtime| runtime.running_service_count())
+    }) else {
+        return;
+    };
     #[cfg(target_arch = "wasm32")]
     let durable_services = 0;
     let gathered = APP_RUNTIME.with(|slot| {

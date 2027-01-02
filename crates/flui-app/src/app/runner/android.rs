@@ -401,6 +401,9 @@ where
                     // outside the destructor that returned it.
                     first.contain(super::host::route_owed_opened_urls);
                     first.contain(super::host::release_finished_background_writes);
+                    if !first.is_held() {
+                        first.contain(super::host::answer_settled_waits);
+                    }
                     first.resume();
                 }));
             })

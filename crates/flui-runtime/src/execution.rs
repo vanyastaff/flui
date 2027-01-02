@@ -277,11 +277,42 @@ struct Admission {
     window: Arc<Window>,
 }
 
+/// Optional host wake fired after any admission slot is released (`AdmissionGuard::drop`).
+/// Fast-path atomic check avoids locking on the uncontended path when no wake is installed.
+#[derive(Default)]
+struct ReleaseWake {
+    armed: AtomicBool,
+    callback: flui_foundation::sync::CrossThreadMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ReleaseWake {
+    fn set(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let previous = {
+            let mut slot = self.callback.lock();
+            self.armed.store(wake.is_some(), Ordering::SeqCst);
+            std::mem::replace(&mut *slot, wake)
+        };
+        drop(previous);
+    }
+
+    fn notify(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let wake = self.callback.lock().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
 struct Window {
     in_flight: AtomicUsize,
     limit: usize,
     /// Woken, all of them, when a unit of work leaves the window.
     waiting: Waiters,
+    /// Shared host wake notified when any slot leaves the window.
+    release_wake: Arc<ReleaseWake>,
 }
 
 impl Window {
@@ -291,12 +322,13 @@ impl Window {
 }
 
 impl Admission {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, release_wake: Arc<ReleaseWake>) -> Self {
         Self {
             window: Arc::new(Window {
                 in_flight: AtomicUsize::new(0),
                 limit,
                 waiting: Waiters::default(),
+                release_wake,
             }),
         }
     }
@@ -371,9 +403,12 @@ struct AdmissionGuard {
 impl Drop for AdmissionGuard {
     fn drop(&mut self) {
         self.window.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let mut first = flui_foundation::panic::FirstPanic::new();
         if self.window.waiting.count.load(Ordering::SeqCst) > 0 {
-            self.window.waiting.wake_all();
+            first.contain(|| self.window.waiting.wake_all());
         }
+        first.contain(|| self.window.release_wake.notify());
+        first.resume();
     }
 }
 
@@ -461,6 +496,7 @@ pub struct ExecutionServices {
     lifecycle: Arc<Lifecycle>,
     compute_admission: Admission,
     io_admission: Admission,
+    release_wake: Arc<ReleaseWake>,
     backend: Backend,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: tokio_util::sync::CancellationToken,
@@ -606,17 +642,30 @@ impl ExecutionServices {
             #[cfg(target_arch = "wasm32")]
             None => Backend::Sequential,
         };
+        let release_wake = Arc::new(ReleaseWake::default());
         Self {
             lifecycle: Arc::new(Lifecycle {
                 accepting: AtomicBool::new(true),
                 stopping: Waiters::default(),
             }),
-            compute_admission: Admission::new(limits.compute),
-            io_admission: Admission::new(limits.io),
+            compute_admission: Admission::new(limits.compute, Arc::clone(&release_wake)),
+            io_admission: Admission::new(limits.io, Arc::clone(&release_wake)),
+            release_wake,
             backend,
             #[cfg(not(target_arch = "wasm32"))]
             cancel: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// Install or clear a callback invoked outside every internal lock after
+    /// any compute or IO admission slot is released (`AdmissionGuard::drop`).
+    ///
+    /// Hosts that compose [`HostHalf::Complete`](crate::settledness::HostHalf::Complete)
+    /// register their owner-loop wake here so a worker that already woke the
+    /// owner before dropping its admission guard triggers one more turn once
+    /// `in_flight` drops to zero.
+    pub fn set_release_wake(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.release_wake.set(wake);
     }
 
     /// The root of this loop's cancellation tree. The host's lifecycle layer

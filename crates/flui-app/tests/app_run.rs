@@ -735,12 +735,15 @@ fn app_run_durable_service_does_not_block_wait_settled() {
     use flui_app::{ServiceDefinition, ServiceLifetime};
     use flui_protocol::wait::{SettleScope, WaitEnd};
 
-    let service =
-        ServiceDefinition::new("heartbeat", ServiceLifetime::StopsWithLastWindow, |ctx| {
+    let service = ServiceDefinition::new(
+        "heartbeat",
+        ServiceLifetime::StopsWithLastWindow,
+        |ctx| {
             Box::pin(async move {
                 ctx.cancellation().cancelled().await;
             })
-        });
+        },
+    );
     let app = Application::new().config(AppConfig::new().service(service));
     let mut t = Tester::attach_any(AppRun::start(app, Text::new("Alive")));
     let outcome = t

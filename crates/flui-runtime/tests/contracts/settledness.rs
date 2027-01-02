@@ -1148,3 +1148,170 @@ fn a_turn_is_judged_settled_after_its_late_destructors_ran() {
         .expect("an answer");
     assert_eq!(outcome.end, WaitEnd::Satisfied);
 }
+
+/// `OwnerHost::{awaits_settled_answer, gather_unsettled, answer_settled}` compose `HostHalf::Complete`
+/// across resident runtimes, return `DispatchError::Busy` while a runtime is checked out, and
+/// become inert once the host is closed.
+///
+/// Fails if `awaits_settled_answer` misses a parked wait, `gather_unsettled` or `answer_settled`
+/// accepts a call while a runtime is checked out, or `answer_settled` answers with `RuntimeOnly`.
+#[test]
+fn owner_host_composes_complete_settledness_and_refuses_while_busy() {
+    let clock = ManualClock::new();
+    let (runtime, _agent, window) = idle_runtime(&clock, true);
+    let owner = OwnerHost::new();
+    let host = ScriptedHost::new();
+    let runtime_id = runtime.id();
+    let address = owner
+        .publication(owner.prepare_runtime(runtime))
+        .expect("owner admits resident runtime")
+        .commit();
+
+    assert!(!owner.awaits_settled_answer(), "no parked wait yet");
+
+    let mut settled = window
+        .call::<WaitSettled>(settled_params(window.id(), 1_000))
+        .expect("the inbox has room");
+    let mut never = wait_until(&window, missing(), 500);
+    // Deliver a background turn so the runtime drains its inbox and parks both waits
+    // without answering them (because it was built with `composes_host_half`).
+    owner
+        .runtime_dispatcher(runtime_id)
+        .expect("runtime authority")
+        .deliver(RuntimeOperation::Background, &host)
+        .expect("background turn runs");
+
+    assert!(
+        owner.awaits_settled_answer(),
+        "parked waits are reported once drained"
+    );
+    assert!(settled.try_take().is_none(), "composing host answers later");
+    assert!(never.try_take().is_none(), "composing host answers later");
+
+    // While a runtime is checked out during a dispatch callback, `awaits_settled_answer`
+    // is false and `gather_unsettled` / `answer_settled` return `DispatchError::Busy`.
+    let busy_observed = Arc::new(AtomicBool::new(false));
+    let busy_host = {
+        let owner = owner.clone();
+        let now = clock.now();
+        let observed = Arc::clone(&busy_observed);
+        ScriptedHost::new().on_frame(move |_, _, _| {
+            assert!(!owner.awaits_settled_answer(), "false while checked out");
+            let mut causes = UnsettledCauses::new(now);
+            assert_eq!(
+                owner.gather_unsettled(&mut causes),
+                Err(flui_runtime::owner::DispatchError::Busy)
+            );
+            assert_eq!(
+                owner.answer_settled(&causes),
+                Err(flui_runtime::owner::DispatchError::Busy)
+            );
+            observed.store(true, Ordering::SeqCst);
+        })
+    };
+    clock.advance(Duration::from_millis(16));
+    owner
+        .frame_dispatcher(address)
+        .expect("frame authority")
+        .deliver(crate::VSYNC, &busy_host)
+        .expect("frame turn runs");
+    assert!(busy_observed.load(Ordering::SeqCst), "busy check ran");
+
+    // Outside dispatch, gather and answer with `HostHalf::Complete`.
+    let mut causes = UnsettledCauses::new(clock.now());
+    owner
+        .gather_unsettled(&mut causes)
+        .expect("gather succeeds when idle");
+    owner
+        .answer_settled(&causes)
+        .expect("answer succeeds when idle");
+
+    let settled_outcome = settled
+        .try_take()
+        .expect("wait.settled answered")
+        .expect("served");
+    assert_eq!(settled_outcome.end, WaitEnd::Satisfied);
+    assert_eq!(settled_outcome.scope, SettleScope::Complete);
+
+    let never_outcome = never
+        .try_take()
+        .expect("unsatisfied wait.until ended idle immediately")
+        .expect("served");
+    assert_eq!(never_outcome.end, WaitEnd::Idle);
+    assert_eq!(never_outcome.scope, SettleScope::Complete);
+    assert!(
+        !owner.awaits_settled_answer(),
+        "no parked wait remains after answering"
+    );
+
+    // Closed host is inert.
+    owner.shutdown(&host);
+    assert!(!owner.awaits_settled_answer());
+    let mut after_close = UnsettledCauses::new(clock.now());
+    assert_eq!(owner.gather_unsettled(&mut after_close), Ok(()));
+    assert_eq!(owner.answer_settled(&after_close), Ok(()));
+}
+
+/// `ExecutionServices::set_release_wake` fires after a compute or IO admission slot drops
+/// (`in_flight` already decremented to zero), and stops firing once cleared with `None`.
+#[test]
+fn execution_release_wake_fires_after_in_flight_decrements() {
+    use flui_runtime::execution::ExecutionServices;
+
+    let services = Arc::new(ExecutionServices::with_defaults());
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let seen_in_flight = Arc::new(AtomicUsize::new(usize::MAX));
+
+    let services_in_wake = Arc::clone(&services);
+    let wakes_clone = Arc::clone(&wakes);
+    let seen_clone = Arc::clone(&seen_in_flight);
+    services.set_release_wake(Some(Arc::new(move || {
+        let (compute, io) = services_in_wake.in_flight();
+        seen_clone.store(compute + io, Ordering::SeqCst);
+        wakes_clone.fetch_add(1, Ordering::SeqCst);
+    })));
+
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    services
+        .spawn_compute(Box::new(move || {
+            let _ = done_tx.send(());
+        }))
+        .expect("compute job admitted");
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("compute job ran");
+
+    // Wait for `AdmissionGuard::drop` to run right after the closure returns.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "release wake did not fire after compute slot dropped"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        seen_in_flight.load(Ordering::SeqCst),
+        0,
+        "in_flight must already be 0 when release wake fires"
+    );
+
+    // Clearing the wake stops further notifications.
+    services.set_release_wake(None);
+    let before = wakes.load(Ordering::SeqCst);
+    let (done2_tx, done2_rx) = std::sync::mpsc::sync_channel(1);
+    services
+        .spawn_compute(Box::new(move || {
+            let _ = done2_tx.send(());
+        }))
+        .expect("second compute job admitted");
+    done2_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second compute job ran");
+    services.shutdown(std::time::Instant::now() + Duration::from_secs(5));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        before,
+        "cleared release wake must not fire"
+    );
+}

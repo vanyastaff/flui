@@ -1024,11 +1024,18 @@ impl AppRuntime {
     /// spawn, never here.
     pub(super) fn ensure_execution(&mut self) -> &Arc<ExecutionServices> {
         let host = self.pending_host_executors.take();
+        let owner_proxy = self.owner_platform.as_ref().map(|owner| owner.proxy());
         let services = self.execution.get_or_init(|| {
-            Arc::new(match host {
+            let services = match host {
                 Some(host) => ExecutionServices::with_host(host),
                 None => ExecutionServices::with_defaults(),
-            })
+            };
+            if let Some(proxy) = owner_proxy {
+                services.set_release_wake(Some(Arc::new(move || {
+                    let _ = proxy.wake();
+                })));
+            }
+            Arc::new(services)
         });
         *self.execution_slot.borrow_mut() = Some(Arc::downgrade(services));
         services
@@ -1164,6 +1171,12 @@ impl AppRuntime {
         self.execution.get().map(Arc::as_ref)
     }
 
+    /// Cloned handle to the resolved execution services, for wiring hooks
+    /// outside the `APP_RUNTIME` borrow.
+    pub(super) fn execution_arc(&self) -> Option<Arc<ExecutionServices>> {
+        self.execution.get().cloned()
+    }
+
     /// Shut down the execution services and **reset the slot**: stop
     /// admission, cancel outstanding work, join running work until
     /// `deadline`, then take the shut-down instance out of the
@@ -1200,6 +1213,7 @@ impl AppRuntime {
         // the next `run_*` stashes its own config's bundle if it has one.
         self.pending_host_executors = None;
         if let Some(services) = self.execution.take() {
+            services.set_release_wake(None);
             services.shutdown(deadline);
         }
     }

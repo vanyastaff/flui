@@ -340,7 +340,7 @@ impl OwnerHost {
 
     /// Whether any resident runtime has a parked settledness wait awaiting an answer.
     /// Returns `false` while the registry is busy or closed so a turn with no parked
-    /// wait allocates nothing (ADR-0402).
+    /// wait allocates nothing (ADR-0400 §3).
     #[must_use]
     pub fn awaits_settled_answer(&self) -> bool {
         let Ok(state) = self.core.state.try_borrow() else {
@@ -389,13 +389,18 @@ impl OwnerHost {
 
     /// Answer every resident runtime's parked settledness waits from the composed
     /// `unsettled` causes (`HostHalf::Complete`). Each runtime is checked out through
-    /// [`RuntimeLease`] before its answer runs, so no registry borrow is held across
+    /// `RuntimeLease` before its answer runs, so no registry borrow is held across
     /// agent replies or platform wakes, and a panic in one runtime does not skip the
     /// rest or lose the lease.
     ///
     /// # Errors
     /// Returns `DispatchError::Busy` while a runtime is checked out or a publication
     /// holds the registry.
+    ///
+    /// # Panics
+    /// Resumes the first panic raised while answering a runtime's parked waits, after
+    /// every remaining resident runtime has been answered, leases have been returned,
+    /// and any retired runtimes have been drained.
     pub fn answer_settled(
         &self,
         unsettled: &crate::settledness::UnsettledCauses,
@@ -439,6 +444,7 @@ impl OwnerHost {
             let incoming = RecoveryState::current(&first);
             lease.return_to_owner(&mut first, incoming);
         }
+        self.core.drain_retired(&mut first);
         first.resume();
         Ok(())
     }
