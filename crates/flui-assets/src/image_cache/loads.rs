@@ -531,6 +531,10 @@ type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[derive(Debug)]
 pub(crate) struct LoadTicket {
     cancelled: AtomicBool,
+    /// Latched once this load's pending entry has left `State::pending`
+    /// (`complete` or last-subscriber `unsubscribe`), so remaining subscriber
+    /// and vote drops skip mutex acquisition.
+    ended: AtomicBool,
     /// Where the load stands in admission order, for its decode slot.
     pub(super) order: AdmissionOrder,
     /// The level the load waits at in both slot queues: its subscribers'
@@ -545,6 +549,14 @@ impl LoadTicket {
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn finish(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 }
 
@@ -947,6 +959,7 @@ impl DecodedImages {
             .expect("BUG: a cache admitted 2^64 image loads");
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             order,
             rank: Rank::default(),
         });
@@ -1258,6 +1271,7 @@ impl DecodedImages {
                 .pending
                 .remove(&source.key)
                 .expect("BUG: the pending entry was present under the same lock");
+            ticket.finish();
             let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
             let answer = outcome.map(|outcome| {
                 outcome.map(|decode_result| {
@@ -1403,6 +1417,7 @@ impl DecodedImages {
                     pending.subscribers -= 1;
                     if pending.subscribers == 0 {
                         ticket.cancel();
+                        ticket.finish();
                         (left, state.pending.remove(&source.key))
                     } else {
                         (left, None)
@@ -1948,8 +1963,10 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.images
-            .unsubscribe(&self.source, &self.ticket, self.waiter);
+        if !self.ticket.is_ended() {
+            self.images
+                .unsubscribe(&self.source, &self.ticket, self.waiter);
+        }
     }
 }
 
@@ -2158,6 +2175,7 @@ mod tests {
         let source = ImageSource::memory(EncodedImage::new(vec![1, 2, 3]));
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             order: 0,
             rank: super::Rank::default(),
         });
@@ -2177,6 +2195,7 @@ mod tests {
             },
         );
         images.complete(&source, &ticket, Some(Err(failure)));
+        assert!(ticket.is_ended());
         channels
             .settle
             .try_recv()

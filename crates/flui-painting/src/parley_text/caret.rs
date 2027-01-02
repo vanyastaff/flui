@@ -238,6 +238,9 @@ pub(super) struct PlacedLine {
     /// True when `clusters` is already sorted and non-overlapping in logical
     /// text order, allowing binary search in [`ParagraphLayout::caret_at`].
     logical_order: bool,
+    /// True when `clusters` has non-decreasing `right` edges, allowing binary
+    /// search in [`ParagraphLayout::position_at`].
+    monotonic_x: bool,
 }
 
 /// The kept lines, and what was asked of them.
@@ -307,6 +310,9 @@ impl ParagraphLayout {
             let logical_order = clusters[first..]
                 .windows(2)
                 .all(|pair| pair[0].range.end <= pair[1].range.start);
+            let monotonic_x = clusters[first..]
+                .windows(2)
+                .all(|pair| pair[0].right <= pair[1].right);
             let text = line.text_range(self.kept_text);
             lines.push(PlacedLine {
                 top: line.top,
@@ -319,6 +325,7 @@ impl ParagraphLayout {
                         .len(),
                 clusters: first..clusters.len(),
                 logical_order,
+                monotonic_x,
             });
         }
         clusters.shrink_to_fit();
@@ -562,12 +569,15 @@ impl ParagraphLayout {
         let Some(line) = placed.get(index) else {
             return TextPosition::downstream(0);
         };
-        let Some(cluster) = line
-            .clusters
-            .iter()
-            .find(|cluster| x < cluster.right)
-            .or(line.clusters.last())
-        else {
+        let found = if line.line.monotonic_x {
+            let at = line
+                .clusters
+                .partition_point(|cluster| x >= cluster.right || x.is_nan());
+            line.clusters.get(at)
+        } else {
+            line.clusters.iter().find(|cluster| x < cluster.right)
+        };
+        let Some(cluster) = found.or(line.clusters.last()) else {
             return TextPosition::downstream(line.line.text_start);
         };
         let left_half = x <= f32::midpoint(cluster.left, cluster.right - cluster.hyphen);

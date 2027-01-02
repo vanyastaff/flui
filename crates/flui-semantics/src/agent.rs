@@ -428,10 +428,13 @@ fn reads_selected(node: &NodeRef<'_>) -> bool {
 /// action that performs them, so an advertised action always reaches a
 /// handler: UI Automation offers the `Value` pattern on any node with a value,
 /// but calling it on one with no `SetValue` action does nothing.
-fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
-    let supports = |action| node.supports_action(action, &unclipped_filter);
+fn wire_actions(
+    node: &NodeRef<'_>,
+    filter: &impl Fn(&NodeRef<'_>) -> FilterResult,
+) -> Vec<ActionName> {
+    let supports = |action| node.supports_action(action, filter);
     let mut actions = Vec::new();
-    if node.is_invocable(&unclipped_filter) {
+    if node.is_invocable(filter) {
         actions.push(ActionName::Invoke);
     }
     if node.toggled().is_some() && !offers_selection_item(node) {
@@ -465,8 +468,11 @@ fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
 }
 
 /// The commands assistive technology is offered on `node`, each with the id it is asked for by.
-fn offered_commands<'s>(node: &NodeRef<'s>) -> impl Iterator<Item = (CustomActionId, &'s str)> {
-    let offered = if node.supports_action(Action::CustomAction, &unclipped_filter) {
+fn offered_commands<'s>(
+    node: &NodeRef<'s>,
+    filter: &impl Fn(&NodeRef<'_>) -> FilterResult,
+) -> impl Iterator<Item = (CustomActionId, &'s str)> {
+    let offered = if node.supports_action(Action::CustomAction, filter) {
         node.data().custom_actions()
     } else {
         &[]
@@ -505,14 +511,37 @@ impl AgentFilter {
         }
     }
 
+    /// [`Self::apply`] when `clean_above` already guarantees that no ancestor
+    /// of `node` carries `data().is_hidden()`, avoiding an `O(depth)` parent
+    /// climb on every tested child.
+    pub(crate) fn apply_in(self, node: &NodeRef<'_>, clean_above: bool) -> FilterResult {
+        if self.leaves_out(node) {
+            FilterResult::ExcludeSubtree
+        } else if clean_above {
+            unclipped_filter_local(node)
+        } else {
+            unclipped_filter(node)
+        }
+    }
+
     /// [`Self::apply`] of a node reached through its parent, which the filter
-    /// answered `parent`: the walk down asks each node once, where `apply`
-    /// climbs.
-    fn apply_under(self, node: &NodeRef<'_>, parent: FilterResult) -> FilterResult {
+    /// answered `parent` while `parent_clean` says neither that parent nor any
+    /// node above it carries `data().is_hidden()`.
+    fn apply_under(
+        self,
+        node: &NodeRef<'_>,
+        parent: FilterResult,
+        parent_clean: bool,
+    ) -> FilterResult {
         if self.leaves_out(node) {
             return FilterResult::ExcludeSubtree;
         }
-        own_filter(node).unwrap_or(match parent {
+        let own = if parent_clean {
+            own_filter_local(node)
+        } else {
+            own_filter(node)
+        };
+        own.unwrap_or(match parent {
             FilterResult::ExcludeSubtree => FilterResult::ExcludeSubtree,
             _ => FilterResult::Include,
         })
@@ -532,18 +561,16 @@ impl AgentFilter {
 /// AccessKit's common filter without its clipping rule: a focused node is
 /// kept, a hidden one and every node under it are left out, and a graft, a
 /// generic container or a text run is passed through. Matches
-/// `accesskit_consumer`'s `common_filter_base` and its walk up the parents.
+/// `accesskit_consumer`'s `common_filter_base`: `NodeRef::is_hidden` already
+/// inherits `hidden` from every ancestor, so when `own_filter` answers `None`
+/// no ancestor hides the subtree.
 fn unclipped_filter(node: &NodeRef<'_>) -> FilterResult {
-    // The nearest node, this one first, that says for itself decides; above
-    // this one only what leaves out all below it counts.
-    let decided = std::iter::successors(Some(*node), NodeRef::parent)
-        .enumerate()
-        .find_map(|(above, node)| Some((above, own_filter(&node)?)));
-    match decided {
-        Some((0, own)) => own,
-        Some((_, FilterResult::ExcludeSubtree)) => FilterResult::ExcludeSubtree,
-        _ => FilterResult::Include,
-    }
+    own_filter(node).unwrap_or(FilterResult::Include)
+}
+
+/// [`unclipped_filter`] when no ancestor of `node` carries `data().is_hidden()`.
+fn unclipped_filter_local(node: &NodeRef<'_>) -> FilterResult {
+    own_filter_local(node).unwrap_or(FilterResult::Include)
 }
 
 /// What a node says for itself in [`unclipped_filter`]; none when its parents
@@ -553,6 +580,25 @@ fn own_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
         Some(FilterResult::Include)
     } else {
         unfocused_filter(node)
+    }
+}
+
+/// [`own_filter`] when no ancestor of `node` carries `data().is_hidden()`, so
+/// `node.is_hidden()` reduces to `node.data().is_hidden()` in `O(1)`.
+fn own_filter_local(node: &NodeRef<'_>) -> Option<FilterResult> {
+    if node.is_focused() {
+        Some(FilterResult::Include)
+    } else if node.data().is_hidden() {
+        Some(FilterResult::ExcludeSubtree)
+    } else if node.is_graft()
+        || matches!(
+            node.role(),
+            accesskit::Role::GenericContainer | accesskit::Role::TextRun
+        )
+    {
+        Some(FilterResult::ExcludeNode)
+    } else {
+        None
     }
 }
 
@@ -657,12 +703,18 @@ impl Walk<'_> {
             return (tree.finish(), true, self.diagnostics);
         }
         self.remaining -= 1;
-        let (mut root, children) = self.node(start, id, 0);
+        let root_clean = if start.parent().is_none() {
+            !start.data().is_hidden()
+        } else {
+            !start.is_hidden()
+        };
+        let (mut root, children) = self.node(start, id, 0, root_clean);
         root.window = window;
         tree.open(root);
-        // What is left of the children of each open node: a child is as deep as there are of them.
-        let mut path = vec![children];
-        while let Some(siblings) = path.last_mut() {
+        // What is left of the children of each open node, and whether neither
+        // that open node nor anything above it carries `data().is_hidden()`.
+        let mut path = vec![(children, root_clean)];
+        while let Some((siblings, parent_clean)) = path.last_mut() {
             let Some(child) = siblings.next() else {
                 path.pop();
                 tree.close();
@@ -680,9 +732,11 @@ impl Walk<'_> {
                 continue;
             };
             self.remaining -= 1;
-            let (node, children) = self.node(&child, child_id, path.len());
+            let child_clean = *parent_clean && !child.data().is_hidden();
+            let depth = path.len();
+            let (node, children) = self.node(&child, child_id, depth, child_clean);
             tree.open(node);
-            path.push(children);
+            path.push((children, child_clean));
         }
         (tree.finish(), self.truncated, self.diagnostics)
     }
@@ -693,14 +747,15 @@ impl Walk<'_> {
         node: &NodeRef<'s>,
         id: ElementId,
         depth: usize,
+        node_clean: bool,
     ) -> (Node, std::vec::IntoIter<NodeRef<'s>>) {
-        let mut out = self
-            .owner
-            .with_forms(wire_node(node, id, self.root_claims_focus));
+        let mut out =
+            self.owner
+                .with_forms(wire_node_in(node, id, self.root_claims_focus, node_clean));
         out.surface_rect = self.rect(node);
         let filter = self.filter;
         let children: Vec<NodeRef<'s>> = node
-            .filtered_children(|child| filter.apply(child))
+            .filtered_children(|child| filter.apply_in(child, node_clean))
             .collect();
         // An identifier on a node the read lifts into this one selects
         // nothing: reported with this node, so an author learns why
@@ -709,7 +764,7 @@ impl Walk<'_> {
         // A row template repeating one identifier reports its first rows
         // only, so it does not crowd out the rest.
         let mut here: Vec<String> = Vec::new();
-        lifted_identifiers(filter, node, &mut |identifier| {
+        lifted_identifiers(filter, node, node_clean, &mut |identifier| {
             if self.lifted_reported >= MAX_LIFTED_IDENTIFIERS
                 || here.iter().any(|known| known == identifier)
             {
@@ -769,10 +824,15 @@ const MAX_LIFTED_IDENTIFIERS: usize = 256;
 /// `node`: a descendant it passes through (`ExcludeNode`), reached through
 /// such nodes only, in tree order. The walk keeps its own stack, so a deep
 /// chain of lifted nodes does not grow the thread's.
-fn lifted_identifiers<'a>(filter: AgentFilter, node: &NodeRef<'a>, found: &mut impl FnMut(&str)) {
+fn lifted_identifiers<'a>(
+    filter: AgentFilter,
+    node: &NodeRef<'a>,
+    node_clean: bool,
+    found: &mut impl FnMut(&str),
+) {
     let mut pending: Vec<NodeRef<'a>> = node.children().rev().collect();
     while let Some(child) = pending.pop() {
-        if filter.apply(&child) != FilterResult::ExcludeNode {
+        if filter.apply_in(&child, node_clean) != FilterResult::ExcludeNode {
             continue;
         }
         if let Some(identifier) = child.author_id() {
@@ -789,12 +849,21 @@ fn lifted_identifiers<'a>(filter: AgentFilter, node: &NodeRef<'a>, found: &mut i
 fn duplicate_sibling_identifiers<'a, K>(
     siblings: impl IntoIterator<Item = (K, Option<&'a str>)>,
 ) -> Vec<(&'a str, Vec<K>)> {
+    let mut named = siblings
+        .into_iter()
+        .filter_map(|(key, identifier)| Some((key, identifier?)));
+    let Some((first_key, first_id)) = named.next() else {
+        return Vec::new();
+    };
+    let Some((second_key, second_id)) = named.next() else {
+        return Vec::new();
+    };
     let mut seen: Vec<(&'a str, Vec<K>)> = Vec::new();
     let mut index: FxHashMap<&'a str, usize> = FxHashMap::default();
-    for (key, identifier) in siblings {
-        let Some(identifier) = identifier else {
-            continue;
-        };
+    for (key, identifier) in [(first_key, first_id), (second_key, second_id)]
+        .into_iter()
+        .chain(named)
+    {
         match index.entry(identifier) {
             Entry::Occupied(at) => seen[*at.get()].1.push(key),
             Entry::Vacant(slot) => {
@@ -815,9 +884,14 @@ pub(crate) fn identifier_clashes(
 ) -> Vec<crate::owner::DuplicateIdentifier> {
     let accessibility_id = |node: &NodeRef<'_>| AccessibilityNodeId::from_u64(node.locate().0.0);
     let mut clashes = Vec::new();
-    let mut pending = vec![state.root()];
-    while let Some(node) = pending.pop() {
-        let children: Vec<NodeRef<'_>> = node.filtered_children(unclipped_filter).collect();
+    let root = state.root();
+    let mut pending = vec![(root, !root.data().is_hidden())];
+    while let Some((node, clean)) = pending.pop() {
+        let children: Vec<NodeRef<'_>> = if clean {
+            node.filtered_children(unclipped_filter_local).collect()
+        } else {
+            node.filtered_children(unclipped_filter).collect()
+        };
         if let Some(parent) = accessibility_id(&node) {
             let siblings = children
                 .iter()
@@ -830,7 +904,10 @@ pub(crate) fn identifier_clashes(
                 });
             }
         }
-        pending.extend(children.into_iter().rev());
+        pending.extend(children.into_iter().rev().map(|child| {
+            let child_clean = clean && !child.data().is_hidden();
+            (child, child_clean)
+        }));
     }
     clashes
 }
@@ -905,6 +982,31 @@ fn has_text_value(node: &NodeRef<'_>) -> bool {
 
 /// `node`'s own fields, without children or bounds.
 pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bool) -> Node {
+    wire_node_with_filter(node, id, root_claims_focus, &unclipped_filter)
+}
+
+/// [`wire_node`] when `node_clean` already tells whether neither `node` nor
+/// any ancestor carries `data().is_hidden()`.
+pub(crate) fn wire_node_in(
+    node: &NodeRef<'_>,
+    id: ElementId,
+    root_claims_focus: bool,
+    node_clean: bool,
+) -> Node {
+    let filter: fn(&NodeRef<'_>) -> FilterResult = if node_clean {
+        unclipped_filter_local
+    } else {
+        unclipped_filter
+    };
+    wire_node_with_filter(node, id, root_claims_focus, &filter)
+}
+
+fn wire_node_with_filter(
+    node: &NodeRef<'_>,
+    id: ElementId,
+    root_claims_focus: bool,
+    filter: &impl Fn(&NodeRef<'_>) -> FilterResult,
+) -> Node {
     let ak_role = node.role();
     let fields = WireFields {
         node,
@@ -917,7 +1019,7 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
     out.value = fields.value().map(Cow::into_owned);
     out.disabled = fields.disabled();
     out.focused = fields.focused();
-    out.focusable = node.is_focusable(&unclipped_filter);
+    out.focusable = node.is_focusable(filter);
     out.checked = fields.checked();
     out.expanded = fields.expanded();
     out.selected = fields.selected();
@@ -932,8 +1034,8 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
             .and_then(|level| level.checked_add(1))
             .and_then(|level| u8::try_from(level).ok());
     }
-    out.actions = wire_actions(node);
-    out.commands = offered_commands(node)
+    out.actions = wire_actions(node, filter);
+    out.commands = offered_commands(node, filter)
         .map(|(_, label)| label.to_owned())
         .collect();
     out
@@ -1191,7 +1293,8 @@ impl SemanticsOwner {
                 .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
                 .filter(|node| AgentFilter::of(self).apply(node) == FilterResult::Include)
                 .ok_or(WireActionError::NotFound { element })?;
-            let wire = wire_node(&node, element, root_claims_focus);
+            let node_clean = !node.is_hidden();
+            let wire = wire_node_in(&node, element, root_claims_focus, node_clean);
             // Focus and reveal move the cursor or the viewport, not the
             // control, so they stay available on a disabled element, as the
             // owner's rule has it.
@@ -1210,9 +1313,11 @@ impl SemanticsOwner {
             };
             match action_request_fields {
                 ActionRequestFields::Command(label, arguments) => {
-                    command_labelled(&node, element, label).map(|id| ActionCall::CustomAction {
-                        id,
-                        arguments: arguments.clone(),
+                    command_labelled(&node, element, label, node_clean).map(|id| {
+                        ActionCall::CustomAction {
+                            id,
+                            arguments: arguments.clone(),
+                        }
                     })
                 }
                 _ if !wire.actions.contains(&request.action) => Err(unsupported),
@@ -1319,8 +1424,14 @@ fn command_labelled(
     node: &NodeRef<'_>,
     element: ElementId,
     label: &str,
+    node_clean: bool,
 ) -> Result<CustomActionId, WireActionError> {
-    let mut labelled = offered_commands(node).filter(|(_, of)| *of == label);
+    let filter: fn(&NodeRef<'_>) -> FilterResult = if node_clean {
+        unclipped_filter_local
+    } else {
+        unclipped_filter
+    };
+    let mut labelled = offered_commands(node, &filter).filter(|(_, of)| *of == label);
     let (id, _) = labelled
         .next()
         .ok_or(WireActionError::CommandUnsupported { element })?;

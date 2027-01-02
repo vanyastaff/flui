@@ -769,39 +769,41 @@ impl SemanticsTree {
                         children.push(id);
                     }
                 }
-                children.extend(self.run_children(node));
+                self.append_run_children(node, &mut children);
                 children
             },
             text_selection: self.published_document_selection(node),
         })
     }
 
-    /// The text runs `node` lists after its children: the runs of the text it
-    /// is, unless regions beneath it hold them, or the runs of the enclosing
-    /// text a region holds (ADR-0214 §2 as amended).
-    fn run_children(&self, node: &SemanticsNode) -> Vec<crate::AccessibilityNodeId> {
+    /// Appends the text runs `node` lists after its children: the runs of the
+    /// text it is, unless regions beneath it hold them, or the runs of the
+    /// enclosing text a region holds (ADR-0214 §2 as amended).
+    fn append_run_children(
+        &self,
+        node: &SemanticsNode,
+        out: &mut SmallVec<[crate::AccessibilityNodeId; 4]>,
+    ) {
         if let Some(runs) = node.config().hosted_runs() {
             let Some(text) = node.parent().and_then(|parent| self.get(parent)) else {
-                return Vec::new();
+                return;
             };
-            return match crate::accesskit_translation::published_text(text.config().attributes()) {
-                Some(content) if self.regions_hold_runs(text, content.run_count()) => {
-                    runs.map_while(|run| content.run_identity(run)).collect()
-                }
-                _ => Vec::new(),
-            };
+            if let Some(content) =
+                crate::accesskit_translation::published_text(text.config().attributes())
+                && self.regions_hold_runs(text, content.run_count())
+            {
+                out.extend(runs.map_while(|run| content.run_identity(run)));
+            }
+            return;
         }
         let Some(content) =
             crate::accesskit_translation::published_text(node.config().attributes())
         else {
-            return Vec::new();
+            return;
         };
-        if self.regions_hold_runs(node, content.run_count()) {
-            Vec::new()
-        } else {
-            let mut listed = Vec::with_capacity(content.run_count());
-            listed.extend(content.run_identities().into_iter().flatten());
-            listed
+        if !self.regions_hold_runs(node, content.run_count()) {
+            out.reserve(content.run_count());
+            out.extend(content.run_identities().into_iter().flatten());
         }
     }
 
@@ -1005,9 +1007,14 @@ impl SemanticsTree {
             return taken;
         }
         let root = self.root.take();
-        self.take_down_to(kept, |_, pending| {
-            pending.extend(root.filter(|root| !kept.contains(root)));
-            0
+        self.take_down_to(kept, |_, pending, unreached| {
+            if let Some(root) = root {
+                if kept.contains(&root) {
+                    unreached.retain(|&mut (id, _)| id != root);
+                } else {
+                    pending.push(root);
+                }
+            }
         })
     }
 
@@ -1015,29 +1022,35 @@ impl SemanticsTree {
     /// [`Self::take_all_but`] does, for [`Self::replace_over`] to put another
     /// node over them in the place of `id`.
     pub fn take_below(&mut self, id: SemanticsId, kept: &[SemanticsId]) -> Vec<SemanticsNode> {
-        self.take_down_to(kept, |tree, pending| {
-            tree.get(id)
-                .map_or(0, |node| tree.list_children_with_a_parent(node, pending))
+        self.take_down_to(kept, |tree, pending, unreached| {
+            if let Some(node) = tree.get(id) {
+                tree.list_children_with_a_parent(node, pending, unreached);
+            }
         })
     }
 
     /// Takes out the nodes `from` names, once the kept ones have lost their
-    /// parents, and all below them down to `kept`. `from` answers how many kept
-    /// nodes it passed over.
+    /// parents, and all below them down to `kept`. Any kept node the walk never
+    /// reaches (because it lies below another kept node, or outside what was
+    /// taken) gets its surviving parent back in `O(kept)`.
     fn take_down_to(
         &mut self,
         kept: &[SemanticsId],
-        from: impl FnOnce(&Self, &mut Vec<SemanticsId>) -> usize,
+        from: impl FnOnce(&Self, &mut Vec<SemanticsId>, &mut SmallVec<[(SemanticsId, SemanticsId); 16]>),
     ) -> Vec<SemanticsNode> {
         self.memberships.get_mut().clear();
+        let mut unreached: SmallVec<[(SemanticsId, SemanticsId); 16]> = SmallVec::new();
         for &id in kept {
             if let Some(node) = self.nodes.get_mut(id.get() - 1) {
+                if let Some(old_parent) = node.parent() {
+                    unreached.push((id, old_parent));
+                }
                 node.set_parent(None);
             }
         }
         let mut taken = Vec::new();
         let mut pending = Vec::new();
-        let mut passed = from(self, &mut pending);
+        from(self, &mut pending, &mut unreached);
         while let Some(id) = pending.pop() {
             let Some(node) = self.nodes.try_remove(id.get() - 1) else {
                 continue;
@@ -1046,52 +1059,40 @@ impl SemanticsTree {
             if let Some(stable) = node.accessibility_id() {
                 self.forget_stable(stable.as_u64(), id);
             }
-            passed += self.list_children_with_a_parent(&node, &mut pending);
+            if let Some((host, _)) = node.hosted_region() {
+                self.forget_hosted_region(host, id);
+            }
+            self.list_children_with_a_parent(&node, &mut pending, &mut unreached);
             taken.push(node);
         }
-        if passed < kept.len() {
-            self.restore_parents();
+        for (child, old_parent) in unreached {
+            if self
+                .get(old_parent)
+                .is_some_and(|parent| parent.children().contains(&child))
+                && let Some(node) = self.nodes.get_mut(child.get() - 1)
+                && node.parent().is_none()
+            {
+                node.set_parent(Some(old_parent));
+            }
         }
         taken
     }
 
-    /// Gives a node that some node still lists, and that has lost its parent, that
-    /// one: a kept node the walk did not come to, since it lies below another or
-    /// outside what was taken.
-    fn restore_parents(&mut self) {
-        let mut listed = Vec::new();
-        for (index, node) in &self.nodes {
-            let parent = SemanticsId::new(index + 1);
-            let lost = |&child: &SemanticsId| {
-                self.get(child)
-                    .is_some_and(|child| child.parent().is_none())
-            };
-            let lost = node.children().iter().copied().filter(lost);
-            listed.extend(lost.map(|child| (child, parent)));
-        }
-        for (child, parent) in listed {
-            if let Some(child) = self.nodes.get_mut(child.get() - 1) {
-                child.set_parent(Some(parent));
-            }
-        }
-    }
-
     /// Lists the children of `node` but the kept ones, which alone have lost
-    /// their parent. Answers how many of those there are.
+    /// their parent, and drops each reached kept child from `unreached`.
     fn list_children_with_a_parent(
         &self,
         node: &SemanticsNode,
         listed: &mut Vec<SemanticsId>,
-    ) -> usize {
-        let mut kept = 0;
+        unreached: &mut SmallVec<[(SemanticsId, SemanticsId); 16]>,
+    ) {
         for &child in node.children() {
             match self.get(child).map(SemanticsNode::parent) {
                 Some(Some(_)) => listed.push(child),
-                Some(None) => kept += 1,
+                Some(None) => unreached.retain(|&mut (id, _)| id != child),
                 None => {}
             }
         }
-        kept
     }
 
     /// Inserts `node`, which has no links yet, as the parent of `children`,
@@ -1122,6 +1123,7 @@ impl SemanticsTree {
         node.set_parent(parent);
         node.mark_dirty();
         let stable = node.accessibility_id();
+        let new_host = node.hosted_region().map(|(host, _)| host);
         let was = std::mem::replace(self.nodes.get_mut(id.get() - 1)?, node);
         self.dirty.insert(id);
         self.memberships.get_mut().remove(&id);
@@ -1134,6 +1136,15 @@ impl SemanticsTree {
             }
             if let Some(stable) = stable {
                 self.index_stable(stable.as_u64(), id);
+            }
+        }
+        let old_host = was.hosted_region().map(|(host, _)| host);
+        if old_host != new_host {
+            if let Some(host) = old_host {
+                self.forget_hosted_region(host, id);
+            }
+            if let Some(host) = new_host {
+                self.index_hosted_region(host, id);
             }
         }
         for &child in was.children() {
@@ -1562,5 +1573,63 @@ mod slab_hygiene_tests {
         // Cascading `remove(root)` clears `first` from `host_b` as well.
         assert!(tree.remove(root).is_some());
         assert_eq!(tree.hosted_regions_of(host_b), []);
+    }
+
+    #[test]
+    fn take_below_and_replace_over_keep_hosted_regions_and_surviving_parents_in_sync() {
+        let host_a = flui_foundation::RenderId::new(31);
+        let host_b = flui_foundation::RenderId::new(42);
+        let mut ids = crate::SemanticsIdentitySource::default()
+            .allocate(3)
+            .unwrap();
+        let region_three = ids.pop().unwrap();
+        let region_two = ids.pop().unwrap();
+        let region_one = ids.pop().unwrap();
+
+        let mut tree = SemanticsTree::new();
+        let region_removed =
+            tree.insert(SemanticsNode::new().with_region(region_one, host_a, None));
+        let grandchild_kept =
+            tree.insert(SemanticsNode::new().with_region(region_two, host_a, None));
+        let child_kept = tree.insert_over(empty_node(), &[grandchild_kept]);
+        let container = tree.insert_over(empty_node(), &[region_removed, child_kept]);
+        let sibling_outside = tree.insert(empty_node());
+        let root = tree.insert_over(empty_node(), &[container, sibling_outside]);
+        tree.set_root(Some(root));
+
+        assert_eq!(
+            tree.hosted_regions_of(host_a),
+            &[region_removed, grandchild_kept]
+        );
+
+        // `take_below` removes `region_removed`, leaves `child_kept` detached (`parent == None`)
+        // so `insert_over` can wrap it, and restores `grandchild_kept` (`parent == Some(child_kept)`)
+        // and `sibling_outside` (`parent == Some(root)`).
+        let taken = tree.take_below(container, &[child_kept, grandchild_kept, sibling_outside]);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(tree.hosted_regions_of(host_a), &[grandchild_kept]);
+        assert_eq!(tree.parent(child_kept), None);
+        assert_eq!(tree.parent(grandchild_kept), Some(child_kept));
+        assert_eq!(tree.parent(sibling_outside), Some(root));
+
+        let wrapper = tree.insert_over(empty_node(), &[child_kept]);
+        assert_eq!(tree.parent(child_kept), Some(wrapper));
+        assert!(
+            tree.replace_over(container, empty_node(), &[wrapper])
+                .is_some()
+        );
+
+        // `replace_over` migrating `grandchild_kept` from `host_a` to `host_b` updates both buckets.
+        assert!(
+            tree.replace_over(
+                grandchild_kept,
+                SemanticsNode::new().with_region(region_three, host_b, None),
+                &[],
+            )
+            .is_some()
+        );
+        assert_eq!(tree.hosted_regions_of(host_a), []);
+        assert_eq!(tree.hosted_regions_of(host_b), &[grandchild_kept]);
+        assert!(!tree.has_refused_edits());
     }
 }

@@ -96,7 +96,7 @@ use rustc_hash::FxHashMap;
 
 use crate::agent::{
     AgentFilter, NoTreeReason, Placement, WireReadError, element_id, popup_page_of, shown_bounds,
-    wire_node,
+    wire_node, wire_node_in,
 };
 use crate::owner::SemanticsOwner;
 
@@ -168,11 +168,11 @@ impl SemanticsOwner {
         let filter = AgentFilter::of(self);
         self.audit(|state, _| {
             let mut findings = Vec::new();
-            for node in agent_nodes(state, filter) {
+            for (node, clean) in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
                     continue;
                 };
-                let wire = wire_node(&node, id, false);
+                let wire = wire_node_in(&node, id, false, clean);
                 if !is_interactive(&wire.actions) || wire.name.is_some() {
                     continue;
                 }
@@ -219,11 +219,11 @@ impl SemanticsOwner {
         };
         self.audit(|state, _| {
             let mut findings = Vec::new();
-            for node in agent_nodes(state, filter) {
+            for (node, clean) in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
                     continue;
                 };
-                let wire = wire_node(&node, id, false);
+                let wire = wire_node_in(&node, id, false, clean);
                 if !is_target(&node, &wire) {
                     continue;
                 }
@@ -292,11 +292,11 @@ impl SemanticsOwner {
         let published_ratio = self.device_pixel_ratio();
         self.audit(|state, _| {
             let mut findings = Vec::new();
-            for node in agent_nodes(state, filter) {
+            for (node, clean) in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
                     continue;
                 };
-                let wire = wire_node(&node, id, false);
+                let wire = wire_node_in(&node, id, false, clean);
                 if !is_interactive(&wire.actions) || scrolls(&node) {
                     continue;
                 }
@@ -363,11 +363,11 @@ impl SemanticsOwner {
         let filter = AgentFilter::of(self);
         self.audit(|state, _| {
             let mut findings = Vec::new();
-            for node in agent_nodes(state, filter) {
+            for (node, clean) in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
                     continue;
                 };
-                let wire = wire_node(&node, id, false);
+                let wire = wire_node_in(&node, id, false, clean);
                 if !is_target(&node, &wire)
                     || wire.focusable
                     || wire.disabled
@@ -405,9 +405,9 @@ impl SemanticsOwner {
         let filter = AgentFilter::of(self);
         self.audit(|state, _| {
             agent_nodes(state, filter)
-                .filter_map(|node| {
+                .filter_map(|(node, clean)| {
                     let id = element_id(&node)?;
-                    let wire = wire_node(&node, id, false);
+                    let wire = wire_node_in(&node, id, false, clean);
                     let is_pressed =
                         is_target(&node, &wire) && !wire.actions.contains(&ActionName::SetValue);
                     let source = self.tree().get(self.node_of(id)?)?.source_render_id()?;
@@ -432,7 +432,7 @@ impl SemanticsOwner {
         let filter = AgentFilter::of(self);
         self.audit(|state, _| {
             let mut read = FxHashMap::default();
-            for (place, node) in agent_nodes(state, filter).enumerate() {
+            for (place, (node, _)) in agent_nodes(state, filter).enumerate() {
                 if let Some(focus) = element_id(&node).and_then(|id| self.focus_node_of(id)) {
                     read.entry(focus).or_insert((place, node));
                 }
@@ -619,16 +619,24 @@ fn is_interactive(actions: &[ActionName]) -> bool {
 }
 
 /// Every node an agent reads, in tree order (the root first, then each
-/// child's subtree before its next sibling). The walk keeps its own stack, so
-/// a deep tree does not grow the thread's, and visits each node once.
-fn agent_nodes(state: &TreeState, filter: AgentFilter) -> impl Iterator<Item = NodeRef<'_>> {
-    let mut pending = vec![state.root()];
+/// child's subtree before its next sibling), paired with whether neither it
+/// nor any ancestor carries `data().is_hidden()`. The walk keeps its own
+/// stack, so a deep tree does not grow the thread's, and visits each node once.
+fn agent_nodes(
+    state: &TreeState,
+    filter: AgentFilter,
+) -> impl Iterator<Item = (NodeRef<'_>, bool)> {
+    let root = state.root();
+    let mut pending = vec![(root, !root.data().is_hidden())];
     std::iter::from_fn(move || {
-        let node = pending.pop()?;
+        let (node, clean) = pending.pop()?;
         let start = pending.len();
-        pending.extend(node.filtered_children(|child| filter.apply(child)));
+        pending.extend(
+            node.filtered_children(|child| filter.apply_in(child, clean))
+                .map(|child| (child, clean && !child.data().is_hidden())),
+        );
         pending[start..].reverse();
-        Some(node)
+        Some((node, clean))
     })
 }
 

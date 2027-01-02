@@ -25,7 +25,7 @@ use flui_protocol::tree::{ElementId, ElementRef, Node};
 
 use super::{above, agent_nodes, described, is_target, px, scrolls};
 use crate::agent::{
-    AgentFilter, Placement, WireReadError, element_id, popup_page_of, shown_bounds, wire_node,
+    AgentFilter, Placement, WireReadError, element_id, popup_page_of, shown_bounds, wire_node_in,
 };
 use crate::owner::SemanticsOwner;
 
@@ -68,11 +68,11 @@ impl SemanticsOwner {
         self.audit(|state, _| {
             let mut findings = Vec::new();
             let mut before: Option<Node> = None;
-            for node in agent_nodes(state, filter) {
+            for (node, clean) in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
                     continue;
                 };
-                let wire = wire_node(&node, id, false);
+                let wire = wire_node_in(&node, id, false, clean);
                 if !is_target(&node, &wire) {
                     // A paragraph's words are its description: its role takes no name.
                     if wire.name.is_some() || wire.value.is_some() || wire.description.is_some() {
@@ -128,9 +128,9 @@ impl SemanticsOwner {
                 })
             };
             let controls: Vec<Control<'_>> = agent_nodes(state, filter)
-                .filter_map(|node| {
+                .filter_map(|(node, clean)| {
                     let id = element_id(&node)?;
-                    let wire = wire_node(&node, id, false);
+                    let wire = wire_node_in(&node, id, false, clean);
                     if !is_target(&node, &wire) || wire.disabled {
                         return None;
                     }

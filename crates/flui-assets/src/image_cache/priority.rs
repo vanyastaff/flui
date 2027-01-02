@@ -88,25 +88,32 @@ impl SharedPriority {
         // Upgraded under the lock and dropped after it: the last strong
         // reference to a vote may be this one, and a vote's drop takes the
         // lock.
-        let live: Vec<(Arc<Vote>, bool)> = {
+        let (inline, overflow) = {
             let mut state = self.state.lock();
             if state.level == level {
                 return;
             }
             state.level = level;
-            let mut live = Vec::with_capacity(state.votes.len());
+            let mut inline: [Option<(Arc<Vote>, bool)>; 2] = [None, None];
+            let mut inline_len = 0;
+            let mut overflow: Vec<(Arc<Vote>, bool)> = Vec::new();
             state.votes.retain(|weak| match weak.upgrade() {
-                Some(vote) => {
+                Some(vote) if !vote.ticket.is_ended() => {
                     let moved = vote.count(visible);
-                    live.push((vote, moved));
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some((vote, moved));
+                        inline_len += 1;
+                    } else {
+                        overflow.push((vote, moved));
+                    }
                     true
                 }
-                None => false,
+                _ => false,
             });
-            live
+            (inline, overflow)
         };
-        for (vote, moved) in &live {
-            if *moved {
+        for (vote, moved) in inline.iter().flatten().chain(overflow.iter()) {
+            if *moved && !vote.ticket.is_ended() {
                 vote.images.reprioritize(&vote.ticket);
             }
         }
@@ -186,6 +193,9 @@ impl Vote {
 
 impl Drop for Vote {
     fn drop(&mut self) {
+        if self.ticket.is_ended() {
+            return;
+        }
         let lowered = match &self.priority {
             Some(priority) => {
                 let _state = priority.lock();
@@ -193,7 +203,7 @@ impl Drop for Vote {
             }
             None => self.count(false),
         };
-        if lowered {
+        if lowered && !self.ticket.is_ended() {
             self.images.reprioritize(&self.ticket);
         }
     }
