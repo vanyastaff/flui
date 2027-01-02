@@ -96,12 +96,16 @@ impl PipelineSource {
         }
     }
 
-    /// Lets go of what naga read of the engine's own shaders, which nothing asks for between two
+    /// Lets go of what naga read of the engine's own shaders, and of the bytecode inflated of them,
+    /// which nothing asks for between two
     /// pipelines that are not there yet.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn forget_parsed(&self) {
         for shader in self.table.shaders().asked_for() {
             shader.forget_parsed();
+        }
+        if let Some(KeptCode::Bytecode(bytecode)) = &self.kept {
+            bytecode.forget_inflated();
         }
     }
 
