@@ -196,15 +196,27 @@ impl Drop for ModalHold {
 #[derive(Default)]
 pub(super) struct Dismisser {
     close: Cell<Option<Box<dyn FnOnce()>>>,
+    dismissed: Cell<bool>,
 }
 
 impl Dismisser {
-    /// Close the dialog with `close` when it is dismissed.
+    /// Close the dialog with `close` when it is dismissed. If `DISMISS`
+    /// already arrived before `on_dismiss` was registered, `is_dismissed()`
+    /// is `true` so the caller can abort before showing the dialog.
     pub(super) fn on_dismiss(&self, close: impl FnOnce() + 'static) {
+        if self.dismissed.get() {
+            return;
+        }
         self.close.set(Some(Box::new(close)));
     }
 
+    /// Whether dismissal was already requested for this dialog thread.
+    pub(super) fn is_dismissed(&self) -> bool {
+        self.dismissed.get()
+    }
+
     fn dismiss(&self) {
+        self.dismissed.set(true);
         if let Some(close) = self.close.take() {
             close();
         }

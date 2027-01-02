@@ -499,7 +499,7 @@ use windows::Win32::{
             STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
         },
         DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW},
-        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+        Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{
             CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_NONE, DoDragDrop, IDropTarget,
             RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
@@ -1014,14 +1014,19 @@ impl OleTransfer {
             OsDragEnd::Dropped(action)
         } else {
             if result.is_err() {
-                tracing::warn!(error = %windows_core::Error::from(result), "DoDragDrop failed");
+                contain_owner_callback(|| {
+                    tracing::warn!(error = %windows_core::Error::from(result), "DoDragDrop failed");
+                });
             }
             OsDragEnd::Cancelled
         };
         // A target in this process may still hold the data object: the
-        // provider goes with its last reference.
-        drop(drop_source);
-        drop(data);
+        // provider goes with its last reference. Contain drops so `on_end`
+        // is always delivered even if a drop or subscriber panics.
+        contain_owner_callback(|| {
+            drop(drop_source);
+            drop(data);
+        });
         contain_owner_callback(|| on_end(end));
     }
 }
@@ -1778,7 +1783,7 @@ fn write_global(bytes: &[u8]) -> windows_core::Result<HGLOBAL> {
     // SAFETY: the allocation is at least `bytes.len()` long, written only
     // while locked, and freed here if it cannot be locked.
     unsafe {
-        let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1))?;
+        let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1))?;
         let pointer = GlobalLock(global);
         if pointer.is_null() {
             let error = windows_core::Error::from_thread();

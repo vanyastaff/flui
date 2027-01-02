@@ -153,6 +153,9 @@ pub(crate) trait OwnerMessages {
 #[derive(Clone)]
 pub(crate) struct OwnerPost {
     address: Arc<CrossThreadMutex<Option<isize>>>,
+    /// Wakes an idle modal loop (such as OLE `DoDragDrop`) so posted messages
+    /// like `FORWARDED_LAUNCHES` are dispatched promptly.
+    knock: ModalWake,
 }
 
 impl OwnerPost {
@@ -166,7 +169,14 @@ impl OwnerPost {
         // SAFETY: the address is read under the lock the owner control
         // clears before destroying its window, so it names the live owner
         // window; the message carries no pointer.
-        unsafe { PostMessageW(Some(HWND(raw as *mut _)), message, WPARAM(0), LPARAM(0)) }.is_ok()
+        let posted =
+            unsafe { PostMessageW(Some(HWND(raw as *mut _)), message, WPARAM(0), LPARAM(0)) }
+                .is_ok();
+        drop(address);
+        if posted {
+            self.knock.wake();
+        }
+        posted
     }
 
     /// Send `message`, with no parameters, to the owner window from its own
@@ -575,6 +585,7 @@ impl OwnerControl {
         for hook in owner_hooks.iter() {
             hook.attach(OwnerPost {
                 address: Arc::clone(&address),
+                knock: queue_knock.clone(),
             });
         }
         let queue = OwnerQueue::new(Arc::downgrade(&signal), queue_knock);

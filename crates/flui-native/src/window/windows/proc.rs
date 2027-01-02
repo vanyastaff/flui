@@ -1108,8 +1108,9 @@ impl WindowProc {
                 windows::Win32::UI::WindowsAndMessaging::WM_ENTERSIZEMOVE => {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
-                        ctx.in_size_move.set(true);
-                        if let Some(windows) = ctx.windows.upgrade() {
+                        if !ctx.in_size_move.replace(true)
+                            && let Some(windows) = ctx.windows.upgrade()
+                        {
                             windows.boost.begin_hold();
                         }
                         ctx.start_drag();
@@ -1121,9 +1122,9 @@ impl WindowProc {
                 windows::Win32::UI::WindowsAndMessaging::WM_EXITSIZEMOVE => {
                     if let Some(ctx) = ctx {
                         ctx.exit_modal_loop();
-                        ctx.in_size_move.set(false);
+                        let was_in_size_move = ctx.in_size_move.replace(false);
                         ctx.live_resize.set(false);
-                        if let Some(windows) = ctx.windows.upgrade() {
+                        if was_in_size_move && let Some(windows) = ctx.windows.upgrade() {
                             windows.boost.end_hold(web_time::Instant::now());
                         }
                         ctx.end_drag(hwnd);

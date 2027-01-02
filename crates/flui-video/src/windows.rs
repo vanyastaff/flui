@@ -517,7 +517,8 @@ impl Film {
                 self.end.stopped(order.id, why, self.clock());
             }
             // The place is that of the last seek from the moment it is asked for.
-            MF_MEDIA_ENGINE_EVENT_SEEKED => {
+            // Ignore a stale `MF_MEDIA_ENGINE_EVENT_SEEKED` queued for an earlier seek while a newer seek is in flight.
+            MF_MEDIA_ENGINE_EVENT_SEEKED if !self.is_seeking() => {
                 match self.seek.take() {
                     Some(seek) => self.end.sought(seek, self.clock()),
                     // It went round.

@@ -545,6 +545,9 @@ fn os_pick(item: &IShellItem) -> OsPick {
 /// Show `dialog` owned by `owner`, closable through `dismisser`: `Ok(true)`
 /// when the user accepted, `Ok(false)` when the dialog was cancelled.
 fn show(dialog: &IFileDialog, owner: Owner, dismisser: &Dismisser) -> Result<bool, i32> {
+    if dismisser.is_dismissed() {
+        return Ok(false);
+    }
     let closing = dialog.clone();
     dismisser.on_dismiss(move || {
         // SAFETY: a checked method of the live dialog, called from the
@@ -552,6 +555,9 @@ fn show(dialog: &IFileDialog, owner: Owner, dismisser: &Dismisser) -> Result<boo
         // `Show` runs its modal loop; `Show` then returns the code given.
         let _ = unsafe { closing.Close(ERROR_CANCELLED.to_hresult()) };
     });
+    if dismisser.is_dismissed() {
+        return Ok(false);
+    }
     // SAFETY: a checked method of a live dialog on its apartment thread;
     // `owner` is a window of another thread, which a dialog may be owned by.
     match unsafe { dialog.Show(Some(owner.hwnd())) } {

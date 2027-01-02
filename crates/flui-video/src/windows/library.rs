@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use flui_platform::UnsupportedReason;
-use windows::Win32::Foundation::{ERROR_PROC_NOT_FOUND, HMODULE};
+use windows::Win32::Foundation::{ERROR_PROC_NOT_FOUND, FreeLibrary, HMODULE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
@@ -74,30 +75,66 @@ impl Drop for ShutdownOnDrop {
     }
 }
 
+/// Resolved `mfplat.dll` entry points cached once per process so repeated
+/// `Library::begin()` calls (new runtimes or device-loss recovery) never leak
+/// additional `HMODULE` refcounts.
+#[derive(Clone, Copy)]
+struct MfPlat {
+    startup: Startup,
+    shutdown: Shutdown,
+    create_attributes: CreateAttributes,
+    create_manager: CreateDeviceManager,
+}
+
+impl MfPlat {
+    fn load() -> windows::core::Result<Self> {
+        static RESOLVED: OnceLock<Result<MfPlat, i32>> = OnceLock::new();
+        RESOLVED
+            .get_or_init(|| {
+                // SAFETY: `mfplat.dll` is loaded from `System32` only; freed on
+                // error, and kept loaded for the process's life on success so
+                // the resolved function pointers stay valid.
+                let module =
+                    unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                        .map_err(|error| error.code().0)?;
+                let resolved = (|| -> windows::core::Result<Self> {
+                    let begins = function(module, s!("MFStartup"))?;
+                    let ends = function(module, s!("MFShutdown"))?;
+                    let attributes = function(module, s!("MFCreateAttributes"))?;
+                    let manager = function(module, s!("MFCreateDXGIDeviceManager"))?;
+                    // SAFETY: the signatures of `mfapi.h`.
+                    unsafe {
+                        Ok(Self {
+                            startup: std::mem::transmute::<Function, Startup>(begins),
+                            shutdown: std::mem::transmute::<Function, Shutdown>(ends),
+                            create_attributes: std::mem::transmute::<Function, CreateAttributes>(
+                                attributes,
+                            ),
+                            create_manager: std::mem::transmute::<Function, CreateDeviceManager>(
+                                manager,
+                            ),
+                        })
+                    }
+                })();
+                if resolved.is_err() {
+                    // SAFETY: `module` was acquired above and no function pointer escapes.
+                    let _ = unsafe { FreeLibrary(module) };
+                }
+                resolved.map_err(|error| error.code().0)
+            })
+            .map_err(|code| windows::core::Error::from_hresult(HRESULT(code)))
+    }
+}
+
 impl Library {
     /// The functions are taken as the application runs: one that links them does not start on a
     /// Windows without them.
     fn begin() -> windows::core::Result<Self> {
-        // SAFETY: a library of the system's, from the system's folder alone, never unloaded.
-        let module =
-            unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
-        let begins = function(module, s!("MFStartup"))?;
-        let ends = function(module, s!("MFShutdown"))?;
-        let attributes = function(module, s!("MFCreateAttributes"))?;
-        let manager = function(module, s!("MFCreateDXGIDeviceManager"))?;
-        // SAFETY: the signatures of `mfapi.h`.
-        let (begins, ends, create_attributes, create_manager) = unsafe {
-            (
-                std::mem::transmute::<Function, Startup>(begins),
-                std::mem::transmute::<Function, Shutdown>(ends),
-                std::mem::transmute::<Function, CreateAttributes>(attributes),
-                std::mem::transmute::<Function, CreateDeviceManager>(manager),
-            )
-        };
+        let mf = MfPlat::load()?;
         // SAFETY: a call without pointers, ended once by `ShutdownOnDrop`.
-        unsafe { begins(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
-        let shutdown_on_drop = ShutdownOnDrop(ends);
-        let (devices, device) = devices(create_manager)?;
+        unsafe { (mf.startup)(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
+        let shutdown_on_drop = ShutdownOnDrop(mf.shutdown);
+        let (devices, device) = devices(mf.create_manager)?;
         Ok(Self {
             // SAFETY: a class of the system's, on a thread with an apartment.
             factory: unsafe {
@@ -105,7 +142,7 @@ impl Library {
             }?,
             devices,
             device,
-            create_attributes,
+            create_attributes: mf.create_attributes,
             _shutdown_on_drop: shutdown_on_drop,
         })
     }

@@ -72,6 +72,9 @@ fn decode_paths(bytes: &[u8]) -> Option<Vec<PathBuf>> {
             .map(|raw| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
     };
     let start = usize::try_from(field(0)?).ok()?;
+    if start < DROPFILES_LEN {
+        return None;
+    }
     let wide = field(16)? != 0;
     let list = bytes.get(start..)?;
     let mut paths = Vec::new();
