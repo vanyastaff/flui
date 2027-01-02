@@ -24,14 +24,15 @@ impl PresentationState {
     /// Collects the input regions of the frame whose scene is being built, from the tree
     /// that scene was painted from.
     pub(crate) fn stage_input_regions(&self) {
-        let regions = self
-            .pipeline
-            .with(flui_rendering::pipeline::PipelineOwner::input_regions);
+        let mut scratch = self.input_regions_scratch.borrow_mut();
+        self.pipeline.with(|owner| {
+            owner.input_regions_into(&mut scratch);
+        });
         let mut staged = self.staged_input_regions.borrow_mut();
         // A frame whose regions did not change keeps the staged slice, so a
         // steady frame allocates no new one.
-        if **staged != *regions {
-            *staged = Rc::<[flui_platform::input::regions::InputRegion]>::from(regions);
+        if **staged != *scratch {
+            *staged = Rc::<[flui_platform::input::regions::InputRegion]>::from(scratch.as_slice());
         }
     }
 

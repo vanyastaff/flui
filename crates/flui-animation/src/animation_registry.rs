@@ -797,11 +797,7 @@ impl AnimationRegistry {
             inner.pace_due |= changed;
             changed
         };
-        let mut told = Vec::new();
-        if changed {
-            self.collect_pace(&mut told);
-        }
-        !told.is_empty()
+        changed && self.has_pace_listeners()
     }
 
     /// See [`AnimationRegistryDriver::tell_pace_with_recovery`].

@@ -72,6 +72,7 @@ pub(super) struct ElementSlab {
     ledger: Ledger,
     free_head: Option<u32>,
     len: usize,
+    removals: u64,
 }
 
 impl ElementSlab {
@@ -83,11 +84,16 @@ impl ElementSlab {
             ledger: Ledger::lease()?,
             free_head: None,
             len: 0,
+            removals: 0,
         })
     }
 
     pub(super) const fn len(&self) -> usize {
         self.len
+    }
+
+    pub(super) const fn removals(&self) -> u64 {
+        self.removals
     }
 
     pub(super) const fn is_empty(&self) -> bool {
@@ -225,6 +231,7 @@ impl ElementSlab {
         };
         let old = std::mem::replace(&mut self.slots[index], next_slot);
         self.len -= 1;
+        self.removals += 1;
         match old {
             Slot::Occupied {
                 has_global_key,

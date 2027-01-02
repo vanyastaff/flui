@@ -160,6 +160,7 @@ impl PipelineOwner {
             semantics_update_callback: None,
             semantics_route_change_sink: None,
             follower_places: super::follower_places::FollowerPlaces::default(),
+            input_region_scratch: std::cell::RefCell::default(),
             last_child_paint_orders: FxHashMap::default(),
             leader_watches: std::rc::Rc::default(),
             popups: Vec::new(),

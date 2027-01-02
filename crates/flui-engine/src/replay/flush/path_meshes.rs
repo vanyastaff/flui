@@ -450,6 +450,11 @@ fn bake_batches(
     cache: &PathCache,
     ctx: &mut ReplayContext<'_>,
 ) -> Option<BakedBatches> {
+    if !segment.resident_mesh_batches.iter().any(|batch| {
+        has_baked_form(batch) && cache.resident_mesh(batch.slot, batch.generation).is_none()
+    }) {
+        return None;
+    }
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let batches = segment

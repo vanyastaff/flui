@@ -59,6 +59,9 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     /// The subtrees the next pass may keep. Taken out while a pass changes the arena, so a panic
     /// there leaves none and the next pass walks everything.
     pub(in crate::pipeline::owner) kept: KeptSubtrees,
+    /// Reusable collection-membership scratch map across semantics passes.
+    pub(super) memberships:
+        FxHashMap<flui_semantics::AccessibilityNodeId, super::collections::Membership>,
     /// Set by a test that measures a pass and so must not pay for
     /// [`walk_the_whole_tree`](super::full_walk_check::walk_the_whole_tree).
     #[cfg(any(test, feature = "testing"))]

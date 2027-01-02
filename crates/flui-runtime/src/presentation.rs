@@ -561,6 +561,9 @@ pub struct PresentationState {
     /// The input regions collected when this frames scene was built, handed to the
     /// window once the sink accepts the scene (ADR-0217 §5).
     staged_input_regions: RefCell<Rc<[flui_platform::input::regions::InputRegion]>>,
+    /// Reusable scratch buffer for [`Self::stage_input_regions`], avoiding a
+    /// fresh `Vec` allocation on every steady-state composited frame.
+    input_regions_scratch: RefCell<Vec<flui_platform::input::regions::InputRegion>>,
     /// The input regions of the last committed frame, handed to the window again when
     /// it moves, so its backend can re-project them for a new display.
     published_input_regions: RefCell<Rc<[flui_platform::input::regions::InputRegion]>>,

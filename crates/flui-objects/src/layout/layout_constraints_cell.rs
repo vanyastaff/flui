@@ -33,7 +33,8 @@
 //! not exported from any prelude.
 
 use flui_rendering::constraints::BoxConstraints;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// Interior state of a [`LayoutConstraintsCell`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -71,6 +72,9 @@ pub trait BuildDuringLayoutCell: std::fmt::Debug + std::any::Any {
 
     /// Marks the published value as built, clearing `needs_build`.
     fn commit(&self);
+
+    /// Connects or clears the registry flag raised when `needs_build` becomes `true`.
+    fn set_dirty_notify(&self, _dirty: Option<Rc<Cell<bool>>>) {}
 }
 
 /// Shared constraints mailbox between a render object and its element.
@@ -83,6 +87,7 @@ pub trait BuildDuringLayoutCell: std::fmt::Debug + std::any::Any {
 #[derive(Debug, Default)]
 pub struct LayoutConstraintsCell {
     state: Cell<CellState>,
+    dirty_notify: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
 impl LayoutConstraintsCell {
@@ -106,6 +111,11 @@ impl LayoutConstraintsCell {
         }
         state.published = Some(constraints);
         self.state.set(state);
+        if state.needs_build
+            && let Some(dirty) = self.dirty_notify.borrow().as_ref()
+        {
+            dirty.set(true);
+        }
     }
 
     /// Whether the element must rebuild before the next layout pass.
@@ -146,5 +156,9 @@ impl BuildDuringLayoutCell for LayoutConstraintsCell {
 
     fn commit(&self) {
         Self::commit(self);
+    }
+
+    fn set_dirty_notify(&self, dirty: Option<Rc<Cell<bool>>>) {
+        *self.dirty_notify.borrow_mut() = dirty;
     }
 }

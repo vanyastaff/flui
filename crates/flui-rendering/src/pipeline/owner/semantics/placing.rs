@@ -251,9 +251,9 @@ fn insert_below(
     built: BuiltSemanticsNode<'_>,
     regions: &RegionIdentities,
     hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
-) -> (SemanticsNode, Vec<SemanticsId>) {
+) -> (SemanticsNode, SmallVec<[SemanticsId; 8]>) {
     let (node, children) = semantics_node_parts(built, regions, hit_rects);
-    let mut ids = Vec::with_capacity(children.len());
+    let mut ids = SmallVec::with_capacity(children.len());
     for child in children {
         ids.push(match child {
             SemanticsChild::Built(built) => insert_built_node(tree, *built, regions, hit_rects),

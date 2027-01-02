@@ -306,6 +306,10 @@ pub struct PipelineOwner {
     /// placements and the input regions read it, one frame stale by design.
     pub(crate) follower_places: follower_places::FollowerPlaces,
 
+    /// Reusable scratch tables for [`Self::input_regions_into`], eliminating
+    /// per-frame `FxHashSet` and path `Vec` allocations on steady-state frames.
+    input_region_scratch: RefCell<input_regions::InputRegionScratch>,
+
     /// The children each parent painted, in the order it painted them, for a parent that
     /// does not paint every child first to last, as of the last paint that reached it: a
     /// viewport whose first sliver is on top, a group whose pinned header covers its content,

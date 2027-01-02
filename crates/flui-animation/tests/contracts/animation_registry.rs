@@ -114,9 +114,15 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 /// ```
 /// ```diff
 /// src/animation_registry.rs
-///          if changed {
-///              self.collect_pace(&mut told);
+/// -        changed && self.has_pace_listeners()
+/// +        if changed {
+/// +            let mut told = Vec::new();
+/// +            self.collect_pace(&mut told);
 /// +            told.iter().for_each(|pace| pace.notify_listeners());
+/// +            !told.is_empty()
+/// +        } else {
+/// +            false
+/// +        }
 /// ```
 /// ```diff
 /// src/animation_registry.rs

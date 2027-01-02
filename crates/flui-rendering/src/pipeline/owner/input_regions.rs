@@ -9,8 +9,7 @@
 //! only when it reported a region, `depth` steps per reporter.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
-use flui_foundation::{RenderId, ensure_stack};
-use rustc_hash::FxHashSet;
+use flui_foundation::{RenderId, SlotSet, ensure_stack};
 
 use crate::input_regions::{
     InputRegion, InputRegionKind, InputRegionSink, Presses, UnmappableRegion, map_rect,
@@ -22,7 +21,22 @@ use super::native_view_parts::ViewsPlace;
 
 const TARGET: &str = "flui_rendering::input_regions";
 
+/// Retained buffers [`PipelineOwner::input_regions_into`] reuses across frames.
+#[derive(Default)]
+pub(super) struct InputRegionScratch {
+    toward_sources: SlotSet<RenderId>,
+    path: Vec<(RenderId, usize)>,
+    sink: InputRegionSink,
+}
+
 impl PipelineOwner {
+    /// Monotonic count of writes to this pipeline's render tree.
+    #[inline]
+    #[must_use]
+    pub fn tree_revision(&self) -> u64 {
+        self.render_tree.revision()
+    }
+
     /// This window's input regions in window-logical coordinates, as the laid-out tree
     /// reports them now: what a presentation hands
     /// `PlatformWindow::set_input_regions` on every composited frame. They come in paint
@@ -35,8 +49,16 @@ impl PipelineOwner {
     #[must_use]
     pub fn input_regions(&self) -> Vec<InputRegion> {
         let mut regions = Vec::new();
+        self.input_regions_into(&mut regions);
+        regions
+    }
+
+    /// Writes [`Self::input_regions`] into `regions`, clearing it first and reusing
+    /// this owner's scratch buffers so steady-state composited frames allocate nothing.
+    pub fn input_regions_into(&self, regions: &mut Vec<InputRegion>) {
+        regions.clear();
         let Some(root) = self.root_id() else {
-            return regions;
+            return;
         };
         let Some(window) = self
             .render_tree
@@ -44,18 +66,31 @@ impl PipelineOwner {
             .and_then(RenderNode::laid_out_size)
             .map(|size| Rect::from_origin_size(Point::ZERO, size))
         else {
-            return regions;
+            return;
         };
         // Only a node that adds regions, or a node in the subtree of one, can contribute:
         // anything else only claims or passes presses, which matters inside a move area
         // alone. The walk follows the paths from the root to those nodes and their
-        // subtrees, so a tree with none costs nothing here. The path set is sized by the
-        // paths, not by the slot of the deepest source: it is built fresh every frame.
+        // subtrees, so a tree with none costs nothing here.
         let sources = self.render_tree.input_region_sources();
         if sources.is_empty() {
-            return regions;
+            return;
         }
-        let mut toward_sources = FxHashSet::default();
+        let mut scratch = self.input_region_scratch.try_borrow_mut().ok();
+        let mut fallback = InputRegionScratch::default();
+        let InputRegionScratch {
+            toward_sources,
+            path,
+            sink,
+        } = match scratch.as_deref_mut() {
+            Some(scratch) => scratch,
+            None => &mut fallback,
+        };
+        toward_sources.clear();
+        path.clear();
+        let _ = sink.take_presses();
+        let _ = sink.take_claimed_parts();
+        for _ in sink.drain() {}
         for &source in sources {
             let mut current = Some(source);
             while let Some(id) = current {
@@ -66,16 +101,15 @@ impl PipelineOwner {
             }
         }
         let mut walk = RegionWalk {
-            path: Vec::new(),
-            sink: InputRegionSink::default(),
+            path,
+            sink,
             window,
-            regions: &mut regions,
+            regions,
             scope: MoveScope::Outside,
             toward_sources,
             in_source: false,
         };
         self.collect_input_regions(root, &mut walk);
-        regions
     }
 
     fn collect_input_regions(&self, id: RenderId, walk: &mut RegionWalk<'_>) {
@@ -98,10 +132,10 @@ impl PipelineOwner {
         match node {
             RenderNode::Box(entry) => entry
                 .render_object()
-                .describe_input_regions(size, &mut walk.sink),
+                .describe_input_regions(size, walk.sink),
             RenderNode::Sliver(entry) => entry
                 .render_object()
-                .describe_input_regions(size, &mut walk.sink),
+                .describe_input_regions(size, walk.sink),
         }
         let is_source = node.reports_input_regions();
         debug_assert!(
@@ -179,7 +213,7 @@ impl PipelineOwner {
                 continue;
             };
             // Outside every source's subtree, only a child on a path to one can contribute.
-            if !walk.in_source && !walk.toward_sources.contains(&child_id) {
+            if !walk.in_source && !walk.toward_sources.contains(child_id) {
                 continue;
             }
             if !child.was_placed_by(id, generation) || !visits_child(node, slot, size) {
@@ -286,8 +320,8 @@ impl PipelineOwner {
 /// The state one collection threads through the walk.
 struct RegionWalk<'a> {
     /// `(ancestor, child slot)` from the root down to the node being visited.
-    path: Vec<(RenderId, usize)>,
-    sink: InputRegionSink,
+    path: &'a mut Vec<(RenderId, usize)>,
+    sink: &'a mut InputRegionSink,
     /// The root's box: the window in window-logical coordinates.
     window: Rect,
     regions: &'a mut Vec<InputRegion>,
@@ -295,7 +329,7 @@ struct RegionWalk<'a> {
     scope: MoveScope,
     /// The nodes that add regions and every ancestor of one: outside a source's subtree,
     /// the walk enters only these.
-    toward_sources: FxHashSet<RenderId>,
+    toward_sources: &'a SlotSet<RenderId>,
     /// Whether the node being visited lies in the subtree of a node that adds regions.
     in_source: bool,
 }

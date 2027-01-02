@@ -19,7 +19,8 @@
 //! constraints. [`publish`](SliverConstraintsCell::publish) raises
 //! `needs_build` only when that value differs from the one last committed.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use flui_rendering::constraints::{AxisDirection, GrowthDirection, SliverConstraints};
 
@@ -105,6 +106,7 @@ struct CellState {
 #[derive(Debug, Default)]
 pub struct SliverConstraintsCell {
     state: Cell<CellState>,
+    dirty_notify: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
 impl SliverConstraintsCell {
@@ -117,6 +119,7 @@ impl SliverConstraintsCell {
                 input,
                 ..CellState::default()
             }),
+            dirty_notify: RefCell::new(None),
         }
     }
 
@@ -155,6 +158,11 @@ impl SliverConstraintsCell {
         }
         state.published = Some(constraints);
         self.state.set(state);
+        if state.needs_build
+            && let Some(dirty) = self.dirty_notify.borrow().as_ref()
+        {
+            dirty.set(true);
+        }
     }
 
     /// Whether the element must rebuild before the next layout pass.
@@ -201,5 +209,9 @@ impl BuildDuringLayoutCell for SliverConstraintsCell {
 
     fn commit(&self) {
         Self::commit(self);
+    }
+
+    fn set_dirty_notify(&self, dirty: Option<Rc<Cell<bool>>>) {
+        *self.dirty_notify.borrow_mut() = dirty;
     }
 }
