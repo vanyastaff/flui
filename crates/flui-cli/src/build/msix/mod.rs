@@ -54,7 +54,9 @@ pub(crate) use tools::ToolSearch;
 
 use self::identity::MAX_VERSION_PART;
 use self::logo::LogoFile;
-use self::manifest::{Extensions, MAX_PROTOCOL_CHARS, ManifestFacts, appx_manifest, oldest_build};
+use self::manifest::{
+    Capabilities, Extensions, MAX_PROTOCOL_CHARS, ManifestFacts, appx_manifest, oldest_build,
+};
 use self::signing::Signer;
 use self::tools::Packager;
 use crate::build::app_floor::AppFloorError;
@@ -155,6 +157,7 @@ pub(crate) struct Plan {
     logos: Vec<LogoFile>,
     assets: Vec<PackagedAsset>,
     extensions: Extensions,
+    capabilities: Capabilities,
     output_dir: PathBuf,
 }
 
@@ -224,6 +227,7 @@ impl Plan {
         let logos = logo::read_logos(&declared.project_dir)?;
         let assets = crate::build::assets::of_project(&declared.project_dir)?;
         let extensions = Extensions::try_new(declarations)?;
+        let capabilities = Capabilities::from_declarations(declarations);
         claim_layout_dir(&output_dir.join(LAYOUT_DIR))?;
         Ok(Self {
             identity: declared.identity,
@@ -235,6 +239,7 @@ impl Plan {
             logos,
             assets,
             extensions,
+            capabilities,
             output_dir: output_dir.to_path_buf(),
         })
     }
@@ -255,6 +260,7 @@ impl Plan {
             executable: executable_name(executable)?,
             oldest_build: self.oldest_build,
             extensions: &self.extensions,
+            capabilities: &self.capabilities,
             languages: self.languages.as_ref(),
         });
         let layout_dir = self.output_dir.join(LAYOUT_DIR);

@@ -23,7 +23,9 @@
 //! the application opens, which the operating system has to know before it
 //! hands the application a link or a file, and version 4 adds
 //! `android.providers`: the content providers a crate ships, which Android
-//! starts only when the manifest declares them.
+//! starts only when the manifest declares them, and version 5 adds
+//! `windows.capabilities`, `windows.restricted-capabilities` and
+//! `windows.device-capabilities` for MSIX `AppxManifest.xml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -45,7 +47,7 @@ mod provider;
 pub(crate) mod verify;
 
 /// The newest `schema` this CLI reads.
-pub(crate) const SCHEMA: u32 = 4;
+pub(crate) const SCHEMA: u32 = 5;
 
 /// The key under `[package.metadata.flui]` that holds a crate's
 /// declarations.
@@ -251,6 +253,9 @@ struct Declares {
     /// What the crate needs from Apple's manifests whatever its features.
     #[serde(default)]
     apple: ApplePart,
+    /// What the crate needs from the Windows MSIX manifest (schema 5).
+    #[serde(default)]
+    windows: WindowsPart,
     /// The application's own URL schemes (schema 3).
     #[serde(default)]
     url_schemes: Vec<UrlScheme>,
@@ -273,6 +278,8 @@ struct Part {
     android: AndroidPart,
     #[serde(default)]
     apple: ApplePart,
+    #[serde(default)]
+    windows: WindowsPart,
     #[serde(default)]
     url_schemes: Vec<UrlScheme>,
     #[serde(default)]
@@ -422,6 +429,81 @@ impl TryFrom<String> for PrivacyReason {
     }
 }
 
+/// A Windows AppX capability name such as `internetClient`, `broadFileSystemAccess`,
+/// `webcam` or `microphone`: 1 to 64 ASCII letters or digits starting with a letter.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct WindowsCapability(String);
+
+impl WindowsCapability {
+    /// Parse `name`.
+    ///
+    /// # Errors
+    ///
+    /// Why `name` is not a valid AppX capability name.
+    pub(crate) fn try_new(name: impl Into<String>) -> Result<Self, String> {
+        let name = name.into();
+        let valid = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic())
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        if valid {
+            Ok(Self(name))
+        } else {
+            Err(format!(
+                "`{name}` is not a Windows MSIX capability name: 1 to 64 ASCII letters or \
+                 digits starting with a letter (such as `internetClient` or `webcam`)"
+            ))
+        }
+    }
+
+    /// The capability's name, as `AppxManifest.xml` states it.
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for WindowsCapability {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        Self::try_new(name)
+    }
+}
+
+impl Display for WindowsCapability {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What a crate needs from the Windows MSIX `AppxManifest.xml` `<Capabilities>` section (schema 5).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct WindowsPart {
+    /// Standard capabilities (`<Capability Name="..."/>`).
+    #[serde(default)]
+    capabilities: Vec<WindowsCapability>,
+    /// Restricted capabilities (`<rescap:Capability Name="..."/>`), in addition to `runFullTrust`.
+    #[serde(default)]
+    restricted_capabilities: Vec<WindowsCapability>,
+    /// Device capabilities (`<DeviceCapability Name="..."/>`).
+    #[serde(default)]
+    device_capabilities: Vec<WindowsCapability>,
+}
+
+impl WindowsPart {
+    fn is_empty(&self) -> bool {
+        self.capabilities.is_empty()
+            && self.restricted_capabilities.is_empty()
+            && self.device_capabilities.is_empty()
+    }
+}
+
 /// What a crate needs from the Android manifest and the APK.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -523,6 +605,9 @@ pub(crate) struct Declarations {
     /// Each content provider, by the suffix of its authority.
     android_providers: BTreeMap<AuthoritySuffix, DeclaredProvider>,
     apple_accessed_apis: BTreeMap<PrivacyCategory, BTreeMap<PrivacyReason, BTreeSet<String>>>,
+    windows_capabilities: BTreeMap<WindowsCapability, BTreeSet<String>>,
+    windows_restricted_capabilities: BTreeMap<WindowsCapability, BTreeSet<String>>,
+    windows_device_capabilities: BTreeMap<WindowsCapability, BTreeSet<String>>,
     url_schemes: BTreeMap<UrlScheme, BTreeSet<String>>,
     associated_domains: BTreeMap<AssociatedDomain, BTreeSet<String>>,
     file_types: BTreeMap<FileType, BTreeSet<String>>,
@@ -758,11 +843,13 @@ impl Declarations {
         }
         self.add_android(package, declares.schema, &declares.android)?;
         self.add_apple(name, &declares.apple)?;
+        self.add_windows(name, declares.schema, &declares.windows)?;
         self.add_opening(name, role, declares.schema, Opening::of_declares(&declares))?;
         for (feature, part) in &declares.features {
             if features.contains(feature) {
                 self.add_android(package, declares.schema, &part.android)?;
                 self.add_apple(name, &part.apple)?;
+                self.add_windows(name, declares.schema, &part.windows)?;
                 self.add_opening(name, role, declares.schema, Opening::of_part(part))?;
             }
         }
@@ -845,6 +932,44 @@ impl Declarations {
             ));
         }
         self.file_types.entry(file_type).or_default().extend(crates);
+        Ok(())
+    }
+
+    fn add_windows(
+        &mut self,
+        crate_name: &str,
+        schema: u32,
+        windows: &WindowsPart,
+    ) -> BuildResult<()> {
+        if windows.is_empty() {
+            return Ok(());
+        }
+        if schema < 5 {
+            return Err(BuildError::invalid_config(
+                format!("{crate_name}'s [package.metadata.flui.{KEY}]"),
+                "declares `windows` MSIX capabilities, which schema 5 introduced; state \
+                 `schema = 5`"
+                    .to_owned(),
+            ));
+        }
+        for capability in &windows.capabilities {
+            self.windows_capabilities
+                .entry(capability.clone())
+                .or_default()
+                .insert(crate_name.to_owned());
+        }
+        for capability in &windows.restricted_capabilities {
+            self.windows_restricted_capabilities
+                .entry(capability.clone())
+                .or_default()
+                .insert(crate_name.to_owned());
+        }
+        for capability in &windows.device_capabilities {
+            self.windows_device_capabilities
+                .entry(capability.clone())
+                .or_default()
+                .insert(crate_name.to_owned());
+        }
         Ok(())
     }
 
@@ -1060,6 +1185,24 @@ impl Declarations {
                 joined.entry(reason).or_default().extend(crates);
             }
         }
+        for (capability, crates) in other.windows_capabilities {
+            self.windows_capabilities
+                .entry(capability)
+                .or_default()
+                .extend(crates);
+        }
+        for (capability, crates) in other.windows_restricted_capabilities {
+            self.windows_restricted_capabilities
+                .entry(capability)
+                .or_default()
+                .extend(crates);
+        }
+        for (capability, crates) in other.windows_device_capabilities {
+            self.windows_device_capabilities
+                .entry(capability)
+                .or_default()
+                .extend(crates);
+        }
         for (scheme, crates) in other.url_schemes {
             self.url_schemes.entry(scheme).or_default().extend(crates);
         }
@@ -1099,6 +1242,9 @@ impl Declarations {
             .add_apple(crate_name, &declares.apple)
             .expect("BUG: a test's accessed APIs are well formed");
         declarations
+            .add_windows(crate_name, declares.schema, &declares.windows)
+            .expect("BUG: a test's windows capabilities are well formed");
+        declarations
             .add_opening(
                 crate_name,
                 role,
@@ -1136,6 +1282,27 @@ impl Declarations {
     /// the crates that declare it.
     pub(crate) fn file_types(&self) -> impl Iterator<Item = (&FileType, &BTreeSet<String>)> {
         self.file_types.iter()
+    }
+
+    /// Standard Windows MSIX capabilities (`<Capability Name="..."/>`).
+    pub(crate) fn windows_capabilities(
+        &self,
+    ) -> impl Iterator<Item = (&WindowsCapability, &BTreeSet<String>)> {
+        self.windows_capabilities.iter()
+    }
+
+    /// Restricted Windows MSIX capabilities (`<rescap:Capability Name="..."/>`).
+    pub(crate) fn windows_restricted_capabilities(
+        &self,
+    ) -> impl Iterator<Item = (&WindowsCapability, &BTreeSet<String>)> {
+        self.windows_restricted_capabilities.iter()
+    }
+
+    /// Windows MSIX device capabilities (`<DeviceCapability Name="..."/>`).
+    pub(crate) fn windows_device_capabilities(
+        &self,
+    ) -> impl Iterator<Item = (&WindowsCapability, &BTreeSet<String>)> {
+        self.windows_device_capabilities.iter()
     }
 
     /// Refuse a build for `target` that opens URL schemes or file types on a
@@ -2318,8 +2485,8 @@ mod tests {
                 "missing field `schema`",
             ),
             (
-                "schema = 5\n",
-                "states schema 5, and this flui-cli reads schema 1 to 4",
+                "schema = 6\n",
+                "states schema 6, and this flui-cli reads schema 1 to 5",
             ),
             (
                 "schema = 2\nurl-schemes = [\"notes\"]\n",
@@ -2530,5 +2697,47 @@ mod tests {
             })
             .collect();
         assert_eq!(declarers, [("text/x-note", vec!["notes", "sketch"])]);
+    }
+
+    #[test]
+    fn windows_capabilities_validate_names_and_require_schema_5() {
+        for (name, valid) in [
+            ("internetClient", true),
+            ("broadFileSystemAccess", true),
+            ("webcam", true),
+            ("bluetooth", true),
+            ("", false),
+            ("1internet", false),
+            ("internet-client", false),
+            ("internet.client", false),
+            ("internet client", false),
+        ] {
+            assert_eq!(
+                super::WindowsCapability::try_new(name).is_ok(),
+                valid,
+                "{name}"
+            );
+        }
+        let too_long = "a".repeat(65);
+        assert!(super::WindowsCapability::try_new(too_long).is_err());
+
+        let mut decls = Declarations::default();
+        let part = super::WindowsPart {
+            capabilities: vec![super::WindowsCapability::try_new("internetClient").unwrap()],
+            ..Default::default()
+        };
+        let refused = decls
+            .add_windows("notes", 4, &part)
+            .expect_err("schema 4 refuses windows capabilities");
+        assert!(refused.to_string().contains("schema = 5"), "{refused}");
+
+        decls
+            .add_windows("notes", 5, &part)
+            .expect("schema 5 accepts windows capabilities");
+        let caps: Vec<&str> = decls
+            .windows_capabilities()
+            .map(|(cap, _)| cap.as_str())
+            .collect();
+        assert_eq!(caps, ["internetClient"]);
     }
 }
