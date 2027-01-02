@@ -56,6 +56,7 @@ const SCENARIOS: &[&str] = &[
     "spinner_over_300_marked_rows",
     "spinner_over_300_observed_rows",
     "texture_frame",
+    "time_line_2000_nodes",
     "varied_extent_list_eager_layout",
     "wheel_scroll_within_an_item",
 ];
