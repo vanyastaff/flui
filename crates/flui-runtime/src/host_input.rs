@@ -123,8 +123,8 @@ pub enum HostInput {
     /// A normalized observation of the presentation's window: metrics, focus,
     /// visibility, hover, display moves, safe area, appearance.
     Window(WindowObservation),
-    /// A frame, on the same event timeline as input: its vsync paces the
-    /// interaction layer's resampling.
+    /// A frame, on the same event timeline as input: a finger is followed to
+    /// its vsync.
     Frame {
         /// When the frame's vsync happened.
         vsync: EventTime,

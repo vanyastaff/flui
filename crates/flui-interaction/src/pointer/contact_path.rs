@@ -39,9 +39,9 @@ pub struct ContactPath {
     /// Where the next reading goes.
     next: usize,
     len: usize,
-    /// The latest movement without its history, which a frame with no new
+    /// The latest movement, which a frame with no new
     /// reading repeats; `None` until the contact moves.
-    latest: Option<PointerMove>,
+    latest: Option<LatestMove>,
     /// The position the contact's route was last told.
     published: Offset<f64>,
 }
@@ -57,6 +57,10 @@ impl ContactPath {
 
     /// The speed past the newest reading is measured over this much path.
     const SPEED_WINDOW: f64 = 20.0;
+
+    /// A speed is told from no shorter path: two readings a moment apart are
+    /// far apart in speed for the noise between them.
+    const SHORTEST_SPAN: f64 = 2.0;
 
     /// The furthest the path is continued past the newest reading.
     const LONGEST_REACH: f64 = 12.0;
@@ -82,26 +86,35 @@ impl ContactPath {
         }
     }
 
-    /// Add what `movement` measured. A reading no later than the newest one
-    /// takes its place when the times are equal and is left out otherwise.
+    /// Add what `movement` measured. A reading of its history no later than
+    /// the newest one takes its place when the times are equal and is left out
+    /// otherwise. A current reading that is older starts the path anew: the
+    /// clock that told the others was ahead, and the path ends where the
+    /// finger was measured last.
     pub fn record(&mut self, movement: &PointerMove) {
         let history = movement.coalesced();
         for sample in &history[history.len().saturating_sub(Self::CAPACITY)..] {
             self.push(sample.time, offset(sample.position));
         }
         let current = movement.current();
+        if current.time < self.newest().time {
+            self.len = 0;
+        }
         self.push(current.time, offset(current.position));
-        self.latest = Some(movement.repeated_at(current.position));
+        self.latest = Some(LatestMove {
+            movement: PointerMove::new(movement.pointer, movement.buttons, *current)
+                .with_modifiers(movement.modifiers),
+            told: false,
+        });
     }
 
     fn push(&mut self, time: EventTime, position: Offset<f64>) {
         let reading = Reading { time, position };
-        let newest = self.newest().time;
-        if time > newest {
+        if self.len == 0 || time > self.newest().time {
             self.readings[self.next] = reading;
             self.next = (self.next + 1) % Self::CAPACITY;
             self.len = (self.len + 1).min(Self::CAPACITY);
-        } else if time == newest {
+        } else if time == self.newest().time {
             self.readings[(self.next + Self::CAPACITY - 1) % Self::CAPACITY] = reading;
         }
     }
@@ -167,8 +180,8 @@ impl ContactPath {
     }
 
     /// The contact's recent speed: the least-squares line through the readings
-    /// of [`Self::SPEED_WINDOW`], or through the two newest when they are
-    /// further apart. `None` before a second reading.
+    /// of [`Self::SPEED_WINDOW`], and of more where those span less than
+    /// [`Self::SHORTEST_SPAN`]. `None` where the whole path does.
     fn pace(&self) -> Option<Pace> {
         if self.len < 2 {
             return None;
@@ -181,7 +194,7 @@ impl ContactPath {
         for back in 1..self.len {
             let reading = self.reading(back);
             let ago = millis_between(reading.time, newest.time);
-            if back > 1 && ago > Self::SPEED_WINDOW {
+            if span >= Self::SHORTEST_SPAN && ago > Self::SPEED_WINDOW {
                 break;
             }
             // Measured from the newest reading, so large coordinates and
@@ -196,7 +209,7 @@ impl ContactPath {
             span = ago;
         }
         let spread = squares - times * times / count;
-        (spread > 0.0).then(|| Pace {
+        (span >= Self::SHORTEST_SPAN).then(|| Pace {
             speed: (products - positions * (times / count)) / spread,
             step: (span / (count - 1.0)).min(Self::SPEED_WINDOW),
         })
@@ -204,36 +217,51 @@ impl ContactPath {
 
     /// Put `movement`, which the route is about to hear, where the finger is
     /// for a frame at `frame`.
-    pub fn aim(&mut self, movement: &mut PointerMove, frame: EventTime) {
-        let position = self.at(frame);
-        movement.set_frame_position(checked(position, movement.current().position));
-        self.published = position;
+    pub fn aim(&self, movement: &mut PointerMove, frame: EventTime) {
+        movement.set_frame_position(checked(self.at(frame), movement.current().position));
+    }
+
+    /// The contact's route hears `movement` now. Said as it is delivered and
+    /// not as it is made, so that what a callback does to another contact in
+    /// between finds that contact as its route knows it.
+    pub fn told(&mut self, movement: &PointerMove) {
+        self.published = offset(movement.frame_position());
+        if let Some(latest) = self.latest.as_mut()
+            && latest.movement.current() == movement.current()
+        {
+            latest.told = true;
+        }
     }
 
     /// The move a frame at `frame` owes a contact that measured nothing since
     /// the last one: its latest reading again, at the position of the frame.
     /// `None` when the route has been told that position.
-    pub fn repeat_at(&mut self, frame: EventTime) -> Option<PointerMove> {
+    #[must_use]
+    pub fn repeat_at(&self, frame: EventTime) -> Option<PointerMove> {
         if !self.is_unsettled() {
             return None;
         }
-        self.repeat(self.at(frame))
+        self.owed(self.at(frame))
     }
 
     /// The move a contact that ends is owed first: its latest reading again,
     /// at the measured position. `None` when the route has been told it.
-    pub fn settle(&mut self) -> Option<PointerMove> {
-        self.repeat(self.newest().position)
+    #[must_use]
+    pub fn settle(&self) -> Option<PointerMove> {
+        self.owed(self.newest().position)
     }
 
-    fn repeat(&mut self, position: Offset<f64>) -> Option<PointerMove> {
-        if position == self.published {
-            return None;
-        }
+    /// The latest reading at `position`. One the route never heard is a
+    /// measurement to it and not a repeat.
+    fn owed(&self, position: Offset<f64>) -> Option<PointerMove> {
         let latest = self.latest.as_ref()?;
-        let repeated = latest.repeated_at(checked(position, latest.current().position));
-        self.published = position;
-        Some(repeated)
+        if !latest.told {
+            return Some(latest.movement.clone());
+        }
+        (position != self.published).then(|| {
+            let current = latest.movement.current().position;
+            latest.movement.repeated_at(checked(position, current))
+        })
     }
 
     /// Whether the route was last told another position than the newest
@@ -242,6 +270,14 @@ impl ContactPath {
     pub fn is_unsettled(&self) -> bool {
         self.published != self.newest().position
     }
+}
+
+/// A contact's latest movement without its history.
+#[derive(Debug, Clone)]
+struct LatestMove {
+    movement: PointerMove,
+    /// Whether the contact's route has heard it.
+    told: bool,
 }
 
 /// How a contact moved over its latest readings.

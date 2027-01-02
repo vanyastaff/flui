@@ -62,7 +62,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   (`PointerMove::is_repeat`) to the recognizers that ask for it
   (`GestureRecognizer::follows_frames`), and to nobody else: observers,
   `Listener` and the velocity tracker hear a reading once. A contact that ends
-  settles at its measured position first. Mouse and pen have a visible pointer
+  settles at its measured position first. What a guess went too far along the axis
+  of a drag waits for the next movement (`ForwardWay`), so a list is not pulled
+  off its end. Mouse and pen have a visible pointer
   and stay at their latest reading. `tests/followed_contacts.rs` holds each of
   these, and the lag and evenness at seven pairs of rates.
 - **Force recognition follows measured chronology.** Coalesced readings and the

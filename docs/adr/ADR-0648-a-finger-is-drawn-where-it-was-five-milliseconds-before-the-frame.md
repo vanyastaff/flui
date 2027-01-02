@@ -59,7 +59,7 @@ Chosen option: 4.
 `ContactPath` (`flui_interaction::pointer`) keeps the latest 16 readings of one contact. Asked about a
 moment among them it answers on the line between the two around it. Past the newest it continues at
 the contact's speed, the least-squares line through the readings of 20 ms, for the time to the next
-reading and 1 ms more, 12 ms at most. When the next reading is overdue (one and a half intervals and
+reading and 1 ms more, 12 ms at most; readings that span less than 2 ms tell no speed. When the next reading is overdue (one and a half intervals and
 5 ms) the finger rests, and the answer is its newest reading.
 
 A frame asks about `ContactPath::AGE`, 5 ms, before its vsync. Most readings arrive within it, so the
@@ -77,15 +77,25 @@ A frame with no new reading sends the last move again with its new position
 (`PointerMove::repeated_at`), to the recognizers that answer `GestureRecognizer::follows_frames` and
 to nobody else. Observers, `Listener`, routes of the pointer router and the velocity tracker hear a
 reading once. While the published position is not the measured one the window asks for frames; once it
-is, none. A contact that ends is first put at its measured position, so the deltas of a drag add up to
+is, none. A contact that ends is first put at its measured position, so the deltas of a free drag add up to
 the way of the finger.
 
-### §3 Which contacts
+### §3 A drag along an axis does not go back by itself
+
+A guess past a finger that stops is taken back by the next frame. Where a movement is bounded that is no
+return: a list at its end has dropped the step forward and would hear the step back, and a header that
+reads the direction of the scroll would hear a turn. So the delta of a drag along one axis never goes
+against the finger: the difference waits, and the next movement takes it in, or the turn of the finger,
+which is 1 px measured the other way. A list that stops stays the few pixels ahead. Chromium's scroll does
+the same. The positions of the update stay those of the finger, and a free drag, whose box has to end
+under the finger, steps back.
+
+### §4 Which contacts
 
 Touch alone. The pointer of a mouse or a pen is on the screen, drawn by the system at its newest
 reading, and what it drags has to stay under it.
 
-### §4 The default
+### §5 The default
 
 An application starts with `PointerResampling::FrameAligned`; `AppConfig::pointer_resampling` turns it
 off. A presentation built by hand, a headless one included, keeps `Disabled`, where a test that sends a
@@ -109,7 +119,8 @@ position gets that position.
 `crates/flui-interaction/tests/followed_contacts.rs`:
 `a_moving_finger_is_drawn_at_one_age_whatever_the_rates` holds the lag and the evenness,
 `a_finger_that_stops_is_passed_by_a_few_pixels_at_most` the price,
-`every_gesture_with_a_position_follows_the_frame_and_comes_to_rest` and its neighbours §2 and §3.
+`every_gesture_with_a_position_follows_the_frame_and_comes_to_rest` and its neighbours §2 and §4, `an_axis_drag_goes_back_with_the_finger_alone` and
+`a_list_dragged_to_its_end_stays_there_when_the_finger_stops` (`crates/flui-widgets/tests/scroll.rs`) §3.
 `a_finger_is_drawn_at_the_time_of_the_vsync` (`crates/flui-runtime/tests/contracts/display_timing.rs`)
 holds the time a frame asks about, `a_listener_hears_each_frames_reading_once`
 (`crates/flui-widgets/tests/listener.rs`) that an application hears readings only.

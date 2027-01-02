@@ -149,9 +149,7 @@ use self::{
     hit_test_once::HitTestOnce,
     move_coalescer::{FrozenMove, MoveCoalescer, MoveKey, PendingMove, PendingMoveState},
     pan_zoom_sequences::{PanZoomAdmission, PanZoomSequences},
-    pointer_sequences::{
-        CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequences, RepeatedMove,
-    },
+    pointer_sequences::{CachedPointerRoute, MAX_SIMULTANEOUS_POINTERS, PointerSequences},
     scroll_sequences::{ScrollAdmission, ScrollSequences},
     tap_contact::{OwedTap, TapEnd},
 };
@@ -1081,11 +1079,7 @@ impl GestureBinding {
         // callback runs. Re-entrant moves replace their exact marker and
         // therefore always belong to the next frame.
         let drained = self.moves.freeze();
-        let repeats = repeats_at.map_or_else(SmallVec::new, |frame| {
-            self.contacts.repeats_at(frame, |pointer| {
-                drained.iter().any(|frozen| frozen.key.1 == pointer)
-            })
-        });
+        let unsettled = repeats_at.map_or_else(SmallVec::new, |_| self.contacts.unsettled());
 
         let mut count = 0;
         let contact_captures: SmallVec<[Rc<ContactCapture>; 4]> =
@@ -1112,17 +1106,19 @@ impl GestureBinding {
             let losses = self.drain_capture_losses(None);
             keep_first(&mut first_panic, losses, "input prefix capture loss");
         }
-        for RepeatedMove {
-            pointer,
-            sequence,
-            surface,
-            event,
-        } in repeats
-        {
+        for (pointer, sequence, surface) in unsettled {
             if self.close.withholds_delivery() {
                 break;
             }
-            if self.contacts.is_current(pointer, sequence) {
+            // A contact with a move of its own, in this frame or queued by a
+            // callback since, is told by that one.
+            if !self.contacts.is_current(pointer, sequence) || self.moves.contains_pointer(pointer)
+            {
+                continue;
+            }
+            if let Some(event) =
+                repeats_at.and_then(|frame| self.contacts.repeat_at(pointer, frame))
+            {
                 let _dispatched = self.scoped_dispatched();
                 self.publish_contact_sequence(pointer, sequence.0, surface);
                 let _in_flight = self.deliver_packet_of(pointer);
@@ -2876,7 +2872,7 @@ impl GestureBinding {
             });
             let settling = match queued {
                 Some(_) => None,
-                None => cached.path.as_mut().and_then(|path| path.settle()),
+                None => cached.path.as_ref().and_then(|path| path.settle()),
             }
             .map(PointerEvent::Move);
             if !self.close.withholds_delivery()
@@ -3161,6 +3157,7 @@ impl GestureBinding {
         let Some(token) = self.contacts.token(pointer_id) else {
             return FirstPanic::new();
         };
+        self.contacts.told(pointer_id, event);
         self.dispatch_event(event, token.as_ref())
     }
 

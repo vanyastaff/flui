@@ -211,16 +211,35 @@ fn a_frame_among_the_readings_lies_on_the_line_between_its_two() {
     );
 }
 
-/// Readings of one time are one reading, and one that comes late is left out;
-/// neither divides by a zero interval.
+/// Readings of one time are one reading, and none divides by a zero interval.
+/// A move older than the newest reading means that the clock was ahead before:
+/// the path ends where the finger was measured last, and begins there.
 #[test]
-fn readings_of_one_time_are_one_and_a_late_one_is_left_out() {
+fn readings_of_one_time_are_one_and_a_late_one_begins_the_path_anew() {
     let mut path = ContactPath::new(at(100.0), place(0.0));
     path.record(&reading(108.0, 8.0));
     path.record(&reading(108.0, 10.0));
     assert_eq!(path.at(at(113.0)).dx, 10.0, "the last of one time counts");
     path.record(&reading(104.0, 50.0));
-    assert!((path.at(at(109.0)).dx - 5.0).abs() < 1e-9);
+    assert_eq!(path.at(at(109.0)).dx, 50.0);
+    path.record(&reading(112.0, 58.0));
+    assert!((path.at(at(113.0)).dx - 54.0).abs() < 1e-9);
+}
+
+/// Two readings a moment apart differ by the noise of the digitizer, which is
+/// no speed to go on at.
+#[test]
+fn two_readings_a_moment_apart_throw_the_finger_nowhere() {
+    let mut path = ContactPath::new(at(100.0), place(0.0));
+    path.record(&reading(100.05, 5.0));
+    assert_eq!(path.at(at(109.0)).dx, 5.0, "no path to tell a speed from");
+    path.record(&reading(160.0, 5.0));
+    path.record(&reading(160.05, 10.0));
+    assert!(
+        (path.at(at(166.0)).dx - 10.0).abs() < 1.0,
+        "after a rest: {}",
+        path.at(at(166.0)).dx
+    );
 }
 
 /// A move that carries more readings than the path keeps leaves the latest.
@@ -265,7 +284,7 @@ proptest! {
 /// A binding on a manual clock with recognizers behind one target.
 struct Rig {
     clock: ManualClock,
-    binding: GestureBinding,
+    binding: Rc<GestureBinding>,
     lane: InteractionLane,
     route: HitTestResult,
     /// Moves the target heard, and how many of them repeat a reading.
@@ -276,7 +295,7 @@ struct Rig {
 impl Rig {
     fn new(attach: impl FnOnce(&GestureBinding, &mut RecognizerSet)) -> Self {
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(clock.clone())));
         binding
             .set_resampling_enabled(true)
             .expect("no contact yet");
@@ -516,6 +535,125 @@ fn a_lift_leaves_the_gesture_at_the_measured_position() {
             unfollowed.moved.get()
         );
     }
+}
+
+/// A list dragged to its end, a header that reads the direction of a scroll:
+/// what moves along an axis hears no step back when a frame took the finger for
+/// further than it went. The next movement takes the difference in.
+#[test]
+fn an_axis_drag_goes_back_with_the_finger_alone() {
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let kept = RefCell::new(None);
+    let heard = Rc::clone(&steps);
+    let rig = Rig::new(|binding, set| {
+        let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+            .on_update(move |update| heard.borrow_mut().push(update.primary_delta))
+            .build();
+        set.attach(&drag);
+        *kept.borrow_mut() = Some(drag);
+    });
+    drag_evenly(&rig);
+    rig.frame(158.0);
+    let went = |steps: &RefCell<Vec<f64>>| steps.borrow().iter().sum::<f64>();
+    let guessed = went(&steps);
+    rig.frame(175.0);
+    rig.frame(183.0);
+    assert!(!rig.binding.has_pending_motion(), "the finger rests");
+    assert_eq!(went(&steps), guessed, "the step back waits");
+
+    for (millis, x) in [(190.0, 158.0), (198.0, 168.0)] {
+        rig.read(millis, finger(1), x);
+        rig.frame(millis + 5.0);
+    }
+    assert!(
+        steps.borrow().iter().all(|step| *step >= 0.0),
+        "{:?}",
+        steps.borrow()
+    );
+    assert!(
+        (went(&steps) - guessed - 15.0).abs() < 1e-9,
+        "from 153 to 168, the 5 px it was ahead taken in: {:?}",
+        steps.borrow()
+    );
+    rig.read(206.0, finger(1), 150.0);
+    rig.frame(211.0);
+    assert_eq!(steps.borrow().last(), Some(&-18.0), "the finger turns");
+}
+
+/// A callback may end another finger that the same frame has still to move. The
+/// end leaves that finger where it was measured all the same.
+#[test]
+fn a_finger_ended_by_the_callback_of_another_ends_where_it_was_measured() {
+    for moves_queued in [false, true] {
+        let other = Rc::new(Published::default());
+        let ends: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
+        let kept = RefCell::new(None);
+        let rig = Rig::new(|binding, set| {
+            let (other, ends) = (Rc::clone(&other), Rc::clone(&ends));
+            let drag =
+                MultiDragGestureRecognizer::builder(binding.arena().clone(), MultiDragAxis::Free)
+                    .on_start(move |pointer, _| {
+                        Some(if pointer == contact() {
+                            Rc::new(EndsAnother(Rc::clone(&ends))) as Rc<dyn MultiDragHandle>
+                        } else {
+                            Rc::clone(&other) as Rc<dyn MultiDragHandle>
+                        })
+                    })
+                    .build();
+            set.attach(&drag);
+            *kept.borrow_mut() = Some(drag);
+        });
+        for id in [1, 2] {
+            rig.press(100.0, finger(id), 0.0);
+        }
+        for step in 1..=6 {
+            let way = 8.0 * f64::from(step);
+            for id in [1, 2] {
+                rig.read(100.0 + way, finger(id), 100.0 + way);
+            }
+            rig.frame(102.0 + way);
+        }
+        assert_ne!(other.x.get(), 148.0, "the frame has it elsewhere");
+        let measured = if moves_queued {
+            for id in [1, 2] {
+                rig.read(156.0, finger(id), 158.0);
+            }
+            158.0
+        } else {
+            148.0
+        };
+        let (binding, route) = (Rc::downgrade(&rig.binding), rig.route.clone());
+        *ends.borrow_mut() = Some(Box::new(move || {
+            let binding = binding.upgrade().expect("the binding of the callback");
+            let release = PointerRelease::new(
+                finger(2),
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                PointerSample::new(at(158.0), place(measured)),
+            );
+            binding.handle_pointer_event(&PointerEvent::Up(release), |_| route.clone());
+        }));
+        rig.frame(if moves_queued { 158.0 } else { 175.0 });
+        assert_eq!(
+            other.x.get(),
+            measured,
+            "a move of its own queued: {moves_queued}"
+        );
+    }
+}
+
+/// Runs what it holds at its next update, once.
+struct EndsAnother(Rc<RefCell<Option<Box<dyn Fn()>>>>);
+
+impl MultiDragHandle for EndsAnother {
+    fn update(&self, _: MultiDragUpdateDetails) {
+        let end = self.0.borrow_mut().take();
+        if let Some(end) = end {
+            end();
+        }
+    }
+    fn end(&self, _: MultiDragEndDetails) {}
+    fn cancel(&self) {}
 }
 
 /// A smoothing filter reads the readings; a frame without one tells it nothing.

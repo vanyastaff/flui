@@ -107,14 +107,6 @@ pub(super) struct ClaimDebt {
     pub(super) capture: Rc<ContactCapture>,
 }
 
-/// A move the frame owes a contact that measured nothing new.
-pub(super) struct RepeatedMove {
-    pub(super) pointer: PointerId,
-    pub(super) sequence: PointerSequence,
-    pub(super) surface: InputSurface,
-    pub(super) event: PointerEvent,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RefusalPolicy {
     NativeTerminal,
@@ -395,40 +387,49 @@ impl PointerSequences {
             .any(|cached| cached.path.as_ref().is_some_and(|path| path.is_unsettled()))
     }
 
-    /// The moves a frame at `frame` owes contacts that measured nothing since the last
-    /// one, in pointer order: each repeats the contact's latest reading at the position
-    /// of the frame. A contact `moved` names is told by the move of its own.
-    pub(super) fn repeats_at(
-        &self,
-        frame: EventTime,
-        moved: impl Fn(PointerId) -> bool,
-    ) -> SmallVec<[RepeatedMove; 2]> {
+    /// The contacts whose route was last told another position than the finger's measured
+    /// one, in pointer order. Each is asked for its move as its turn comes ([`Self::repeat_at`]),
+    /// since the callbacks of the one before can move or end it.
+    pub(super) fn unsettled(&self) -> SmallVec<[(PointerId, PointerSequence, InputSurface); 2]> {
         let retiring = self.retiring.borrow();
-        let mut repeats: SmallVec<[RepeatedMove; 2]> = self
+        let mut unsettled: SmallVec<[_; 2]> = self
             .routes
-            .borrow_mut()
-            .iter_mut()
-            .filter(|(pointer, _)| !moved(**pointer) && !retiring.contains(pointer))
-            .filter_map(|(&pointer, cached)| {
-                let movement = cached.path.as_mut()?.repeat_at(frame)?;
-                Some(RepeatedMove {
-                    pointer,
-                    sequence: cached.sequence,
-                    surface: cached.surface,
-                    event: PointerEvent::Move(movement),
-                })
+            .borrow()
+            .iter()
+            .filter(|(pointer, cached)| {
+                !retiring.contains(pointer)
+                    && cached.path.as_ref().is_some_and(|path| path.is_unsettled())
             })
+            .map(|(&pointer, cached)| (pointer, cached.sequence, cached.surface))
             .collect();
-        repeats.sort_short_by_key(|repeat| repeat.pointer);
-        repeats
+        unsettled.sort_short_by_key(|contact| contact.0);
+        unsettled
+    }
+
+    /// The move a frame at `frame` owes a contact that measured nothing since the last one:
+    /// its latest reading at the position of the frame.
+    pub(super) fn repeat_at(&self, pointer: PointerId, frame: EventTime) -> Option<PointerEvent> {
+        let routes = self.routes.borrow();
+        let movement = routes.get(&pointer)?.path.as_ref()?.repeat_at(frame)?;
+        Some(PointerEvent::Move(movement))
+    }
+
+    /// The contact's route hears `event` now.
+    pub(super) fn told(&self, pointer: PointerId, event: &PointerEvent) {
+        if let PointerEvent::Move(movement) = event
+            && let Some(cached) = self.routes.borrow_mut().get_mut(&pointer)
+            && let Some(path) = cached.path.as_mut()
+        {
+            path.told(movement);
+        }
     }
 
     /// Put `event`, a move the contact's route is about to hear, where the finger is for a
     /// frame at `frame`. A contact that follows its readings leaves it as it is.
     pub(super) fn aim(&self, pointer: PointerId, event: &mut PointerEvent, frame: EventTime) {
         if let PointerEvent::Move(movement) = event
-            && let Some(cached) = self.routes.borrow_mut().get_mut(&pointer)
-            && let Some(path) = cached.path.as_mut()
+            && let Some(cached) = self.routes.borrow().get(&pointer)
+            && let Some(path) = cached.path.as_ref()
         {
             path.aim(movement, frame);
         }

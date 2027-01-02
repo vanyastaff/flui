@@ -966,7 +966,7 @@ macro_rules! timing {
             self
         }
 
-        /// A frame at the current time: its vsync paces resampled motion and
+        /// A frame at the current time: a finger is followed to its vsync and it
         /// fires due deadlines. Steps between two frames share one frame.
         pub fn frame(mut self) -> Self {
             self.timeline.frame();

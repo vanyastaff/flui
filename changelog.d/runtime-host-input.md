@@ -28,7 +28,7 @@
 - **Arena deadlines are `EventTime`s** (`flui-interaction`): `GestureArenaMember::deadline`,
   `poll_deadline`, `GestureArena::now` and `GestureBinding::next_deadline` use the event
   timeline the interaction clock reads; `MonotonicClock::epoch` and `event_epoch` place a clock
-  on it. The binding's resampling window follows its clock, never the wall clock.
+  on it.
 - **Breaking:** `PresentationDispatcher::observe`/`input` became `dispatch(HostInput)`,
   `FrameDispatcher::deliver` takes the frame's vsync, `PresentationWindow::with_gesture_preset`
   became `with_gesture_profiles`, `GestureSettingsProvider::snapshot`/`min_target` became

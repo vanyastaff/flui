@@ -386,6 +386,11 @@ impl PublishedPosition {
         }
     }
 
+    /// Whether a tuning smooths what the contact publishes.
+    pub(crate) fn is_smoothed(&self) -> bool {
+        self.smoother.is_some()
+    }
+
     /// Track a raw sample the contact does not publish.
     pub(crate) fn follow(&mut self, local: Offset<f64>) {
         self.local = local;
@@ -419,9 +424,11 @@ impl PublishedPosition {
     }
 
     /// What it publishes for a frame that puts the contact at `in_frame` and
-    /// has no new reading: nothing under smoothing, which filters readings.
+    /// has no new reading: nothing under smoothing, which filters readings, and
+    /// nothing where the way there is no finite number.
     pub(crate) fn publish_repeat(&mut self, in_frame: ContactPosition) -> Option<PublishedMove> {
-        self.smoother.is_none().then(|| self.move_to(in_frame))
+        let finite = (in_frame.local - self.local).is_finite();
+        (self.smoother.is_none() && finite).then(|| self.move_to(in_frame))
     }
 
     fn move_to(&mut self, at: ContactPosition) -> PublishedMove {

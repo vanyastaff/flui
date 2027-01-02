@@ -30,6 +30,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
+use flui_runtime::presentation::PointerResampling;
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::{Constrain, SharedSignal};
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
@@ -1540,6 +1541,46 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
 // ============================================================================
 // Scrollable — scroll-activity signal
 // ============================================================================
+
+/// A list dragged to its end stays there when the finger stops. Between the readings a frame has
+/// the finger further than it went, and the list, which had no way left for that, must not hear
+/// the step back; nor must a header that reads which way the user scrolls.
+///
+/// Red-check: let an axis drag hear it.
+/// ```diff
+/// /crates/flui-interaction/src/gesture/recognizers/drag.rs
+/// -        if self.axis == DragAxis::Free || state.published.is_smoothed() {
+/// +        if self.axis != DragAxis::Free || state.published.is_smoothed() {
+/// ```
+#[test]
+fn a_list_dragged_to_its_end_stays_there_when_the_finger_stops() {
+    let controller = ScrollController::new();
+    let position = controller.position();
+    let list = SingleChildScrollView::new()
+        .controller(controller.clone())
+        .physics(Rc::new(ClampingScrollPhysics::default()) as SharedScrollPhysics)
+        .child(SizedBox::new(300.0, 400.0));
+    let mut t = show(300.0, 300.0, list);
+    t.platform()
+        .set_pointer_resampling(PointerResampling::FrameAligned)
+        .expect("no finger is down");
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 280.0));
+    for step in 1..=10 {
+        finger.move_to(&mut t, pt(150.0, 280.0 - 20.0 * f64::from(step)));
+        t.pump();
+    }
+    assert_eq!(controller.pixels(), 100.0, "dragged past the end");
+    for _ in 0..5 {
+        t.pump();
+        assert_eq!(controller.pixels(), 100.0, "the finger rests");
+        assert_eq!(position.user_scroll_direction(), ScrollDirection::Reverse);
+    }
+    finger.release(&mut t);
+    t.pump();
+    assert_eq!(controller.pixels(), 100.0, "the finger is gone");
+    t.finish();
+}
 
 /// The scroll-activity signal across a full gesture: idle before, live
 /// from the grab with the user's direction recorded, live through the

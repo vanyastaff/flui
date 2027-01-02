@@ -6,7 +6,8 @@
   It is the default of an application; `AppConfig::pointer_resampling(PointerResampling::Disabled)`
   turns it off. Recognition and velocity read every reading as it was measured and when it arrives.
 - **`flui-interaction`**: a drag, multi-drag, tap-and-drag or scale update can come in a frame with no
-  new reading; its global delta is zero then. A recognizer of your own gets such frames where
+  new reading; its global delta is zero then. The delta of a drag along one axis never goes against the
+  finger, so a list dragged to its end stays there when the finger stops. A recognizer of your own gets such frames where
   `GestureRecognizer::follows_frames` answers `true`, and reads
   `PointerMove::frame_position` and `PointerMove::is_repeat`.
 

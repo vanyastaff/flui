@@ -162,7 +162,6 @@ mod static_assertions {
     assert_not_impl_any!(ShaderMaskTarget: Send, Sync);
     assert_not_impl_any!(LocalPayloadTarget: Send, Sync);
     assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
-    // Its queue is owner-thread state (ADR-0323 §5).
     assert_not_impl_any!(TapGestureRecognizer: Send, Sync);
     assert_not_impl_any!(TapGestureRecognizerBuilder: Send, Sync);
     assert_not_impl_any!(RecognizerSet: Send, Sync);

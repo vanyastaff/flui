@@ -69,7 +69,7 @@ Each needs the `testing` feature, which the dev-dependency enables.
 | `velocity_tracker_bench` | `VelocityTracker::estimate_at` with 20 and 3 samples and 4 repeated queries; construction plus 20 `add_position` calls; selected Ios and Impulse estimates; standalone `OneEuroFilter2D::filter` |
 | `gesture_arena_bench` | `add` into an empty and a busy (4-member) arena; `sweep` of one member; add + accept with a competitor; add + close + sweep |
 | `tap_detector_bench` | live tap sequences without callbacks and with primary/secondary callbacks; fresh fixtures keep setup and retirement outside measured invocation; `add_pointer` |
-| `contact_path_bench` | a reading recorded; a frame past the newest reading and among the readings; a second of 120 Hz and 1000 Hz readings at 120 Hz frames |
+| `contact_path_bench` | a reading recorded; a frame past the newest reading and among the readings |
 | `pointer_route_bench` | `InteractionLane::resolve_pointer_route` plus route release, scalar cached-route Move invocation, and direct scalar Down `HitTestResult::dispatch`, each for 1, 4 and 16 targets |
 | `interaction_delivery_bench` | registered `PointerRouter` Move with 1/4 callbacks; two physical or ambient cursor changes; two attached focus transitions |
 
