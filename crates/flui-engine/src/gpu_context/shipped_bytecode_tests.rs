@@ -110,8 +110,9 @@ fn write(likely: &[Hlsl], all: &[Hlsl]) {
         let code = compiled[&(hlsl.source.clone() + &hlsl.entry_point)].clone();
         (hlsl.clone(), code)
     };
-    let (first, rest): (Vec<_>, Vec<_>) = all.iter().partition(|hlsl| likely.contains(hlsl));
-    let groups = [first, rest].map(|group| group.into_iter().map(with_code).collect::<Vec<_>>());
+    let groups: (Vec<_>, Vec<_>) = all.iter().partition(|hlsl| likely.contains(hlsl));
+    let groups = <[Vec<_>; 2]>::from(groups)
+        .map(|group| group.into_iter().map(with_code).collect::<Vec<_>>());
     let table = ShippedBytecode::write(&groups);
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

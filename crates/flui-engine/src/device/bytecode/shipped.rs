@@ -130,13 +130,16 @@ pub(crate) mod testing {
     use super::{Key, ShippedBytecode};
     use crate::device::bytecode::hlsl::Hlsl;
 
+    /// A stage and its bytecode.
+    type CompiledStage = (Hlsl, Box<[u8]>);
+
     /// The code a block holds at most, unless one stage has more. A larger one compresses little
     /// better (128 KiB: 304 KB for the whole table, one block: 286 KB) and takes longer to inflate.
     const BLOCK_BYTES: usize = 128 * 1024;
 
     impl ShippedBytecode {
         /// The table of `stages` and their code, those of each group in blocks of their own.
-        pub(crate) fn write(groups: &[Vec<(Hlsl, Box<[u8]>)>]) -> Vec<u8> {
+        pub(crate) fn write(groups: &[Vec<CompiledStage>]) -> Vec<u8> {
             let mut table = Vec::new();
             for group in groups {
                 let mut rest = &group[..];
@@ -177,7 +180,7 @@ pub(crate) mod testing {
         }
     }
 
-    fn write_block(table: &mut Vec<u8>, stages: &[(Hlsl, Box<[u8]>)]) {
+    fn write_block(table: &mut Vec<u8>, stages: &[CompiledStage]) {
         let code: Vec<u8> = stages
             .iter()
             .flat_map(|(_, code)| code.iter().copied())
