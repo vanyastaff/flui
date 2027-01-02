@@ -10,7 +10,6 @@ use flui_foundation::testing::goals::Goals;
 use flui_foundation::{RenderId, Variable};
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
     BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext, PaintContext,
@@ -22,8 +21,10 @@ use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
 };
 use flui_rendering::traits::{RenderBox, TextBaseline};
+use flui_rendering::{RenderError, RenderUpdateImpact};
 
 use crate::nested_boundary_capture::Lcg;
+use crate::subscriber_panics::PanicsOnEventWith;
 
 /// How a [`Block`] lays its children out, which says what of them it rests on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +46,8 @@ enum Lays {
     Pressed,
     /// The first in the room of the block itself.
     Through,
+    /// Not at all: it breaks the contract. Not among `LAYS`.
+    Fails,
     /// The first alone, the others in no room.
     First,
 }
@@ -85,6 +88,9 @@ impl RenderBox for Block {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
+        if self.lays == Lays::Fails {
+            return Err(RenderError::contract_violation("Block", "fails"));
+        }
         let constraints = *ctx.constraints();
         let loose = BoxConstraints::loose(Size::new(90.0, 90.0));
         let count = ctx.child_count();
@@ -140,7 +146,7 @@ impl RenderBox for Block {
                 ctx.layout_child(0, BoxConstraints::tight(Size::new(width, 10.0)))?;
                 Size::new(60.0, 40.0)
             }
-            Lays::Through => ctx.layout_child(0, constraints)?,
+            Lays::Through | Lays::Fails => ctx.layout_child(0, constraints)?,
             Lays::First => ctx.layout_child(0, loose)?,
         };
         Ok(constraints.constrain(size))
@@ -325,6 +331,7 @@ impl BlockTree {
             Lays::Stacked | Lays::Windowed | Lays::Tight => children.len(),
             Lays::Twice
             | Lays::Pressed
+            | Lays::Fails
             | Lays::OnLine
             | Lays::Asking
             | Lays::Through
@@ -564,4 +571,33 @@ fn a_question_between_two_marks_leaves_no_block_waiting() {
     block_tree.owner.mark_needs_layout(beside);
     block_tree.settle();
     assert_eq!(block_tree.stands(), block_tree.afresh());
+}
+
+/// A block below the change breaks its contract, and the subscriber panics at the report of it. The
+/// panic goes on, as it does from a layout that begins at a boundary.
+#[test]
+fn a_subscriber_that_panics_at_a_failure_below_a_change_is_heard() {
+    let mut kept = mounted(&[
+        (Lays::Stacked, None),
+        (Lays::Windowed, Some(0)),
+        (Lays::Stacked, Some(1)),
+    ]);
+    kept.items[2].block.lays = Lays::Fails;
+    for item in [1, 2] {
+        let (block, live) = (kept.items[item].block, kept.live(item));
+        update_render_object::<Block>(&mut kept.owner, live, |held| {
+            *held = block;
+            RenderUpdateImpact::LAYOUT
+        });
+    }
+    // A second dispatcher keeps the callsites' interest from being cached against another thread's
+    // empty default.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let heard = tracing::subscriber::with_default(PanicsOnEventWith("failed"), || {
+        tracing::callsite::rebuild_interest_cache();
+        flui_foundation::panic::catch(|| kept.owner.layout_pass().run_layout())
+    });
+    tracing::callsite::rebuild_interest_cache();
+    assert!(heard.is_err(), "the subscriber's panic goes on");
+    assert!(!kept.owner.is_laying_out(), "the layout phase was left");
 }
