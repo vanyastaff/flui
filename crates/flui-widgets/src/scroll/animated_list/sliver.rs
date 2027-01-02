@@ -16,7 +16,7 @@ use flui_animation::{
     Stagger,
 };
 use flui_foundation::{CreationSite, ValueKey, ViewKey};
-use flui_objects::{Placement, PlacementSlot};
+use flui_objects::Placement;
 use flui_rendering::delegates::SliverGridDelegate;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, ViewExt, ViewState};
@@ -254,11 +254,25 @@ impl<T, K: fmt::Debug> fmt::Debug for SliverAnimatedList<T, K> {
     }
 }
 
+/// Shared roster snapshot reused across rebuilds while the roster's order and
+/// membership stay put.
+struct RosterSnapshot<T, K> {
+    entries: Vec<(K, Rc<BuilderEntry<T>>)>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "keys are the application's item keys"
+    )]
+    index: HashMap<K, usize>,
+}
+
 /// The entries of a [`SliverAnimatedList`], present and leaving, in the
 /// order the sliver shows them, and the clock their slides share.
 pub struct SliverAnimatedListState<T, K> {
     /// Swept during `build`, which takes `&self`, when an exit runs out.
     roster: RefCell<Vec<Entry<T, K>>>,
+    /// Cached snapshot of `roster` for `build`; invalidated whenever `roster`
+    /// changes.
+    snapshot: RefCell<Option<Rc<RosterSnapshot<T, K>>>>,
     /// Advances whenever the roster's order or membership changes; the
     /// sliver animates placement only across a change of it.
     generation: Cell<u64>,
@@ -312,6 +326,7 @@ where
         let _ = clock.controller().set_value(1.0);
         SliverAnimatedListState {
             roster: RefCell::new(roster),
+            snapshot: RefCell::new(None),
             generation: Cell::new(0),
             clock,
             animation_registry: None,
@@ -326,14 +341,16 @@ where
     T: 'static,
     K: Clone + Eq + Hash + fmt::Debug + 'static,
 {
-    /// Bind every driver and the clock to `animation_registry` in one update.
+    /// Bind every active driver and the clock to `animation_registry` in one update.
     fn rebind(&mut self) {
         let animation_registry = self.animation_registry.clone();
         let roster = self.roster.get_mut();
         let clock = &mut self.clock;
         if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for entry in roster.iter_mut() {
-                update.rebind_controller(entry.driver_mut(), animation_registry.as_ref());
+                if let Some(driver) = entry.active_driver_mut() {
+                    update.rebind_controller(driver, animation_registry.as_ref());
+                }
             }
             update.rebind_controller(clock, animation_registry.as_ref());
         }) {
@@ -371,7 +388,7 @@ where
                     entry
                 }
                 (Some(mut entry), Source::Ghost) => {
-                    entry.leave();
+                    entry.leave(self.animation_registry.as_ref(), self.rebuild.clone());
                     entry
                 }
                 (None, Source::Item(index)) => {
@@ -395,9 +412,11 @@ where
         }
         debug_assert!(by_key.is_empty(), "BUG: the merge dropped an entry");
         *self.roster.get_mut() = next;
+        let stale_snapshot = self.snapshot.get_mut().take();
         if reordered {
             self.bump();
         }
+        drop(stale_snapshot);
     }
 
     /// Mark the roster changed. The generation names no item: the sliver
@@ -414,12 +433,37 @@ where
             .borrow_mut()
             .extract_if(.., |entry| entry.is_gone())
             .collect();
-        if !gone.is_empty() {
+        let stale_snapshot = if gone.is_empty() {
+            None
+        } else {
             self.bump();
-        }
+            self.snapshot.borrow_mut().take()
+        };
         // Dropped once the roster is available again: an item's destructor is
         // user code. Each entry withdraws its driver even during an unwind.
+        drop(stale_snapshot);
         drop(gone);
+    }
+
+    fn snapshot(&self) -> Rc<RosterSnapshot<T, K>> {
+        if let Some(cached) = self.snapshot.borrow().as_ref() {
+            return Rc::clone(cached);
+        }
+        let roster = self.roster.borrow();
+        let mut entries = Vec::with_capacity(roster.len());
+        #[expect(
+            clippy::disallowed_types,
+            reason = "keys are the application's item keys"
+        )]
+        let mut index = HashMap::with_capacity(roster.len());
+        for (pos, entry) in roster.iter().enumerate() {
+            index.insert(entry.key.clone(), pos);
+            entries.push((entry.key.clone(), Rc::clone(&entry.contents)));
+        }
+        drop(roster);
+        let built = Rc::new(RosterSnapshot { entries, index });
+        *self.snapshot.borrow_mut() = Some(Rc::clone(&built));
+        built
     }
 }
 
@@ -456,7 +500,7 @@ where
 
     fn did_update_view(&mut self, old: &SliverAnimatedList<T, K>, new: &SliverAnimatedList<T, K>) {
         if old.motion.transition != new.motion.transition {
-            for entry in self.roster.get_mut().iter() {
+            for entry in self.roster.get_mut().iter_mut() {
                 entry.retime(&new.motion.transition);
             }
         }
@@ -467,48 +511,33 @@ where
     fn build(&self, view: &SliverAnimatedList<T, K>, _ctx: &dyn BuildContext) -> impl IntoView {
         self.sweep();
 
-        // One snapshot per build: the closures the sliver keeps read these,
-        // never the roster.
-        let (keys, builder_entries): (Vec<K>, Vec<Rc<BuilderEntry<T>>>) = self
-            .roster
-            .borrow()
-            .iter()
-            .map(|entry| (entry.key.clone(), Rc::clone(&entry.contents)))
-            .unzip();
-        let count = builder_entries.len();
-        let slots: Rc<[Rc<PlacementSlot>]> = builder_entries
-            .iter()
-            .map(|builder_entry| Rc::clone(&builder_entry.slot))
-            .collect();
-        #[expect(
-            clippy::disallowed_types,
-            reason = "keys are the application's item keys"
-        )]
-        let index: HashMap<K, usize> = keys
-            .iter()
-            .enumerate()
-            .map(|(index, key)| (key.clone(), index))
-            .collect();
+        // Shared snapshot per roster revision: parent rebuilds reuse it in O(1),
+        // and off-screen items materialize neither drivers nor PlacementSlots.
+        let snapshot = self.snapshot();
+        let count = snapshot.entries.len();
 
         let item = ItemView {
             transition: view.motion.transition.clone(),
             entrance: view.motion.entrance.clone(),
             entrance_open: Rc::clone(&self.entrance_open),
         };
+        let builder_snap = Rc::clone(&snapshot);
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |position| {
-            let builder_entry = builder_entries.get(position)?;
-            Some(item.build(&keys[position], builder_entry))
+            let (key, builder_entry) = builder_snap.entries.get(position)?;
+            Some(item.build(key, builder_entry))
         });
+        let find_snap = Rc::clone(&snapshot);
         let find = move |key: &dyn ViewKey| {
             (key as &dyn std::any::Any)
                 .downcast_ref::<ValueKey<K>>()
-                .and_then(|key| index.get(key.value()).copied())
+                .and_then(|key| find_snap.index.get(key.value()).copied())
         };
         let placement = view.motion.placement.clone().map(|motion| {
-            Placement::new(
+            let slot_snap = Rc::clone(&snapshot);
+            Placement::from_fn(
                 self.clock.controller().clone(),
                 motion,
-                slots,
+                move |idx| slot_snap.entries.get(idx).map(|(_, entry)| entry.slot()),
                 self.generation.get(),
             )
         });
@@ -536,8 +565,10 @@ where
     }
 
     fn dispose(&mut self) {
+        let snapshot = self.snapshot.get_mut().take();
         let roster = std::mem::take(self.roster.get_mut());
         self.clock.dispose();
+        drop(snapshot);
         drop(roster);
     }
 }
@@ -554,8 +585,13 @@ impl ItemView {
     where
         K: Clone + Eq + Hash + fmt::Debug + 'static,
     {
+        let trigger = if let Some(progress) = builder_entry.progress() {
+            Trigger::Controller(progress)
+        } else {
+            Trigger::Target(1.0)
+        };
         let mut child = Animate::transition(self.transition.clone(), builder_entry.view())
-            .trigger(Trigger::Controller(Rc::clone(&builder_entry.progress)))
+            .trigger(trigger)
             .boxed();
         if let Some((effects, stagger)) = &self.entrance {
             let (index, count) = builder_entry.entrance.unwrap_or((0, 1));
