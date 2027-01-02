@@ -130,7 +130,8 @@ enum Step {
 }
 
 impl ComputedValues {
-    fn insert(&mut self, slot: SignalSlot, compute: Compute) {
+    fn insert(&mut self, slot: SignalSlot, compute: Compute, ledger: &mut Ledger) {
+        ledger.set_computed_not_current(slot.index(), true);
         self.nodes.insert(
             slot.index(),
             Node {
@@ -161,7 +162,7 @@ impl ComputedValues {
         &mut self,
         index: u32,
         fields: FieldSet,
-        ledger: &Ledger,
+        ledger: &mut Ledger,
     ) -> PendingCompute {
         let listed_before = self.listed.len();
         let mut behind: SmallVec<[u32; 8]> = SmallVec::new();
@@ -185,7 +186,7 @@ impl ComputedValues {
         index: u32,
         changed: Option<FieldSet>,
         behind: &mut SmallVec<[u32; 8]>,
-        ledger: &Ledger,
+        ledger: &mut Ledger,
     ) {
         let Self {
             nodes,
@@ -216,9 +217,11 @@ impl ComputedValues {
                     } else {
                         state
                     };
+                    ledger.set_computed_not_current(reader.node, true);
                     behind.push(reader.node);
                     if !node.listed && ledger.readers(reader.node) > 0 {
                         node.listed = true;
+                        ledger.set_computed_pending_wake(reader.node, true);
                         listed.push(reader.node);
                     }
                 }
@@ -229,12 +232,13 @@ impl ComputedValues {
     }
 
     /// The next listed value that an element still reads and that is behind.
-    fn take_listed(&mut self, ledger: &Ledger) -> Option<u32> {
+    fn take_listed(&mut self, ledger: &mut Ledger) -> Option<u32> {
         while let Some(index) = self.listed.pop() {
             let Some(node) = self.nodes.get_mut(&index) else {
                 continue;
             };
             node.listed = false;
+            ledger.set_computed_pending_wake(index, false);
             if matches!(node.state, State::Unverified | State::Outdated)
                 && ledger.readers(index) > 0
             {
@@ -244,16 +248,9 @@ impl ComputedValues {
         None
     }
 
-    /// Whether a listed value has `reader` among its readers.
-    pub(super) fn may_wake(&self, reader: ElementId, ledger: &Ledger) -> bool {
-        self.listed
-            .iter()
-            .any(|&index| ledger.readers_of(index).contains(&reader))
-    }
-
     /// What the value at `index` needs next; `from` is the read to look at first, moved past the
     /// one returned. A value whose reads are all current becomes current.
-    fn next_step(&mut self, index: u32, from: &mut Progress) -> Step {
+    fn next_step(&mut self, index: u32, from: &mut Progress, ledger: &mut Ledger) -> Step {
         let Some(node) = self.nodes.get(&index) else {
             return Step::Current;
         };
@@ -278,6 +275,8 @@ impl ComputedValues {
         }
         if let Some(node) = self.nodes.get_mut(&index) {
             node.state = State::Current;
+            ledger.set_computed_not_current(index, false);
+            ledger.set_computed_pending_wake(index, false);
         }
         Step::Current
     }
@@ -323,7 +322,7 @@ impl ComputedValues {
     }
 
     /// Makes `reads`, each source once, what the value at `index` depends on.
-    fn set_reads(&mut self, index: u32, reads: &ReadList) {
+    fn set_reads(&mut self, index: u32, reads: &ReadList, ledger: &mut Ledger) {
         let Some(node) = self.nodes.get(&index) else {
             return;
         };
@@ -334,13 +333,16 @@ impl ComputedValues {
             .take_while(|(held, read)| (held.source, held.fields) == **read)
             .count();
         while self.nodes.get(&index).is_some_and(|n| n.reads.len() > same) {
-            self.drop_last_read(index);
+            self.drop_last_read(index, ledger);
         }
         for &(source, fields) in &reads[same..] {
             let Some(node) = self.nodes.get_mut(&index) else {
                 return;
             };
             let list = &mut self.readers.entry(source.index()).or_default().list;
+            if list.is_empty() {
+                ledger.set_has_computed_readers(source.index(), true);
+            }
             let place = |len: usize| {
                 u32::try_from(len).expect("BUG: a graph holds fewer than u32::MAX reads")
             };
@@ -359,7 +361,7 @@ impl ComputedValues {
     }
 
     /// Takes the last read of the value at `index` off its source's list, O(1).
-    fn drop_last_read(&mut self, index: u32) {
+    fn drop_last_read(&mut self, index: u32, ledger: &mut Ledger) {
         let Some(read) = self.nodes.get_mut(&index).and_then(|n| n.reads.pop()) else {
             return;
         };
@@ -378,13 +380,14 @@ impl ComputedValues {
             .is_some_and(|readers| readers.list.is_empty())
         {
             self.readers.remove(&read.source.index());
+            ledger.set_has_computed_readers(read.source.index(), false);
         }
     }
 
     /// The source at `index` was released. The computed values that read it forget it and stay as
     /// they are, as its elements do; a computed value gives its closure back, for the caller to
     /// drop outside the graph's borrow.
-    pub(super) fn release(&mut self, index: u32) -> Option<Compute> {
+    pub(super) fn release(&mut self, index: u32, ledger: &mut Ledger) -> Option<Compute> {
         self.releases += 1;
         if let Some(readers) = self.readers.remove(&index) {
             for reader in readers.list {
@@ -396,7 +399,7 @@ impl ComputedValues {
             .get(&index)
             .is_some_and(|node| !node.reads.is_empty())
         {
-            self.drop_last_read(index);
+            self.drop_last_read(index, ledger);
         }
         self.nodes.remove(&index).map(|node| node.compute)
     }
@@ -546,7 +549,11 @@ impl Reactive {
                 .is_ok_and(|held| held.downcast_ref::<T>().is_some_and(|held| *held == value));
             (!equal).then(|| Rc::new(RefCell::new(value)) as SourceValue)
         });
-        self.inner.borrow_mut().computed.insert(slot, run);
+        {
+            let mut inner = self.inner.borrow_mut();
+            let inner = &mut *inner;
+            inner.computed.insert(slot, run, &mut inner.ledger);
+        }
         Ok(Signal::<T>::from_slot(slot).into())
     }
 
@@ -563,7 +570,13 @@ impl Reactive {
     fn verify_or_run(&self, index: u32) -> Result<(), SignalError> {
         let mut from = Progress::default();
         loop {
-            let step = self.inner.borrow_mut().computed.next_step(index, &mut from);
+            let step = {
+                let mut inner = self.inner.borrow_mut();
+                let inner = &mut *inner;
+                inner
+                    .computed
+                    .next_step(index, &mut from, &mut inner.ledger)
+            };
             match step {
                 Step::Current => return Ok(()),
                 Step::Running => return Err(SignalError::Reentrant { index }),
@@ -636,7 +649,12 @@ impl Reactive {
                 if failed || inner.computed.runs != run {
                     inner.computed.join_reads(index, &mut reads, failed);
                 }
-                inner.computed.set_reads(index, &reads);
+                {
+                    let inner_ref = &mut *inner;
+                    inner_ref
+                        .computed
+                        .set_reads(index, &reads, &mut inner_ref.ledger);
+                }
                 let next = outcome.flatten();
                 let mut changed = next.is_some();
                 if let Some(node) = inner.computed.nodes.get_mut(&index) {
@@ -652,6 +670,8 @@ impl Reactive {
                         State::Current
                     };
                 }
+                inner.ledger.set_computed_not_current(index, failed);
+                inner.ledger.set_computed_pending_wake(index, false);
                 let retired = next.and_then(|next| inner.ledger.replace_value(index, next));
                 let admission =
                     changed.then(|| self.mark_changed(&mut inner, index, FieldSet::ALL).1);
@@ -692,7 +712,7 @@ impl Reactive {
             let next = {
                 let mut inner = self.inner.borrow_mut();
                 let inner = &mut *inner;
-                inner.computed.take_listed(&inner.ledger)
+                inner.computed.take_listed(&mut inner.ledger)
             };
             let Some(index) = next else {
                 return;

@@ -69,6 +69,8 @@ pub struct ElementTree {
     reconcile_state: Rc<ReconcileState>,
     /// The buffers `remove_subtree` walks into, reused across removals.
     removal_scratch: RemovalScratch,
+    /// Reusable key-hash bucket index across non-reentrant child reconciliations (`None` until first use).
+    pub(crate) key_index_scratch: Option<crate::key::hash_index::KeyHashIndex>,
 }
 
 #[derive(Debug, Default)]
@@ -110,6 +112,7 @@ impl ElementTree {
             dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
+            key_index_scratch: None,
         })
     }
 
