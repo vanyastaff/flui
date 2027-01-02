@@ -118,7 +118,7 @@ impl DoubleTapGestureRecognizerBuilder {
                 first_entry: RefCell::new(None),
                 bounce: RefCell::new(None),
                 won: RefCell::default(),
-                pending_completions: RefCell::default(),
+                pending_completions: RefCell::new(Vec::new()),
                 settings: self.settings,
                 allowed_devices: self.allowed_devices,
                 callbacks: self.callbacks,
@@ -128,19 +128,22 @@ impl DoubleTapGestureRecognizerBuilder {
 }
 
 #[derive(Debug, Clone)]
+struct WaitingAttempt {
+    details: DoubleTapDetails,
+    first_up: EventTime,
+    deadline: Option<EventTime>,
+    settings: GestureSettings,
+    device: Option<DeviceId>,
+}
+
+#[derive(Debug, Clone)]
 enum DoubleTapState {
     Ready,
     FirstDown {
         down_time: Option<EventTime>,
         device: Option<DeviceId>,
     },
-    Waiting {
-        details: DoubleTapDetails,
-        first_up: EventTime,
-        deadline: Option<EventTime>,
-        settings: Box<GestureSettings>,
-        device: Option<DeviceId>,
-    },
+    Waiting(Box<WaitingAttempt>),
     SecondDown,
 }
 /// A completed double tap, and the contests of its two contacts still undecided.
@@ -163,16 +166,19 @@ pub struct DoubleTapGestureRecognizer {
     /// a bounce is not a second tap, and no tap on it wins that contact.
     bounce_membership: ArenaMembership,
     /// The bounced contact's hold, until that contact ends.
-    bounce: RefCell<Option<GestureArenaEntry>>,
+    bounce: RefCell<Option<Box<GestureArenaEntry>>>,
     /// Contests of the active attempt the arena has already given this member.
     won: RefCell<smallvec::SmallVec<[GestureContest; 2]>>,
     /// Completed double taps still waiting for the arena to give them a contact (for example
     /// while blocked on `RequireFailure::Second`).
-    pending_completions: RefCell<smallvec::SmallVec<[PendingDoubleTap; 2]>>,
+    pending_completions: RefCell<Vec<PendingDoubleTap>>,
     settings: GestureSettingsProvider,
     allowed_devices: PointerKindSet,
     callbacks: DoubleTapCallbacks,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DoubleTapGestureRecognizer>() <= 576);
 impl std::fmt::Debug for DoubleTapGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DoubleTapGestureRecognizer")
@@ -308,15 +314,27 @@ impl DoubleTapGestureRecognizer {
         tracks
     }
     fn expire(&self, now: EventTime) -> bool {
-        let waiting = self.gesture.borrow().clone();
-        if let DoubleTapState::Waiting {
-            details,
-            deadline: Some(deadline),
-            ..
-        } = waiting
-            && now >= deadline
-        {
-            self.retire_attempt(details, false);
+        let expired = {
+            let mut gesture = self.gesture.borrow_mut();
+            let due = matches!(
+                &*gesture,
+                DoubleTapState::Waiting(attempt)
+                    if attempt.deadline.is_some_and(|deadline| now >= deadline)
+            );
+            if due {
+                let DoubleTapState::Waiting(attempt) =
+                    std::mem::replace(&mut *gesture, DoubleTapState::Ready)
+                else {
+                    unreachable!("BUG: checked Waiting state");
+                };
+                Some(attempt.details)
+            } else {
+                None
+            }
+        };
+        if let Some(details) = expired {
+            let first_entry = self.first_entry.borrow_mut().take();
+            self.deliver_retirement(details, false, first_entry);
             true
         } else {
             false
@@ -418,13 +436,14 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         let mut waiting_contest = None;
         match state {
             DoubleTapState::FirstDown { .. } | DoubleTapState::SecondDown => return,
-            DoubleTapState::Waiting {
-                details,
-                first_up,
-                deadline,
-                settings,
-                device,
-            } => {
+            DoubleTapState::Waiting(attempt) => {
+                let WaitingAttempt {
+                    details,
+                    first_up,
+                    deadline,
+                    settings,
+                    device,
+                } = *attempt;
                 let Some(waiting_contact) = self.contact.current() else {
                     return;
                 };
@@ -464,7 +483,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                             MotionFrame::of_down(dispatch),
                         )
                     {
-                        let outgoing = self.bounce.borrow_mut().replace(entry);
+                        let outgoing = self.bounce.borrow_mut().replace(Box::new(entry));
                         if let Some(outgoing) = outgoing {
                             outgoing.reject_without_self();
                         }
@@ -482,10 +501,10 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                         self.contact.finish(ContactEnd::Contending);
                     });
                     if waiting_contest.is_some_and(|contest| self.tracks_first(contest))
-                        && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+                        && matches!(*self.gesture.borrow(), DoubleTapState::Waiting(_))
                     {
                         second = Some(details);
-                        admitted_settings = *settings;
+                        admitted_settings = settings;
                     }
                 }
             }
@@ -493,7 +512,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         }
         let still_same_waiting = || {
             waiting_contest.is_some_and(|contest| self.tracks_first(contest))
-                && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+                && matches!(*self.gesture.borrow(), DoubleTapState::Waiting(_))
         };
         let mut down_time = None;
         if second.is_none() && admitted_settings.double_tap_uses_down_time(data.pointer.kind) {
@@ -574,12 +593,28 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
             kind: contact.kind,
             press: contact.press,
         };
-        let state = self.gesture.borrow().clone();
+        #[derive(Clone, Copy)]
+        enum ActivePress {
+            Other,
+            FirstDown {
+                down_time: Option<EventTime>,
+                device: Option<DeviceId>,
+            },
+            SecondDown,
+        }
+        let active = match &*self.gesture.borrow() {
+            DoubleTapState::FirstDown { down_time, device } => ActivePress::FirstDown {
+                down_time: *down_time,
+                device: *device,
+            },
+            DoubleTapState::SecondDown => ActivePress::SecondDown,
+            DoubleTapState::Ready | DoubleTapState::Waiting(_) => ActivePress::Other,
+        };
         match dispatch.local {
             PointerEvent::Move(_) => {
                 if matches!(
-                    state,
-                    DoubleTapState::FirstDown { .. } | DoubleTapState::SecondDown
+                    active,
+                    ActivePress::FirstDown { .. } | ActivePress::SecondDown
                 ) && contact
                     .measured_travel(dispatch)
                     .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel))
@@ -591,8 +626,8 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                 if data.button() != flui_platform::input::pointer::PointerButton::PRIMARY {
                     return;
                 }
-                match state {
-                    DoubleTapState::FirstDown { down_time, device } => {
+                match active {
+                    ActivePress::FirstDown { down_time, device } => {
                         let first_up = self.contact.now();
                         if !self.contact.is_current(contact.id) {
                             return;
@@ -615,18 +650,19 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                         }
                         *self.first_entry.borrow_mut() = entry;
                         if self.contact.is_current(contact.id) {
-                            *self.gesture.borrow_mut() = DoubleTapState::Waiting {
-                                details,
-                                first_up,
-                                deadline,
-                                settings: Box::new(contact.settings),
-                                device,
-                            };
+                            *self.gesture.borrow_mut() =
+                                DoubleTapState::Waiting(Box::new(WaitingAttempt {
+                                    details,
+                                    first_up,
+                                    deadline,
+                                    settings: contact.settings,
+                                    device,
+                                }));
                             self.contact.publish_deadline(contact.id);
                         }
                     }
-                    DoubleTapState::SecondDown => self.complete(details),
-                    _ => {}
+                    ActivePress::SecondDown => self.complete(details),
+                    ActivePress::Other => {}
                 }
             }
             PointerEvent::Cancel(_) => self.retire_attempt(self.details(), true),
@@ -732,17 +768,20 @@ impl GestureArenaMember for DoubleTapGestureRecognizer {
         let arena = self.contact.arena();
         let mut prepared = None;
         let completed = arena.invoke_with_recovery(FailureClass::Unknown, recovery, |_| {
-            let waiting = self.gesture.borrow().clone();
-            if let DoubleTapState::Waiting {
-                details,
-                deadline: Some(deadline),
-                ..
-            } = waiting
-                && now >= deadline
-            {
-                *self.gesture.borrow_mut() = DoubleTapState::Ready;
+            let mut gesture = self.gesture.borrow_mut();
+            let due = matches!(
+                &*gesture,
+                DoubleTapState::Waiting(attempt)
+                    if attempt.deadline.is_some_and(|deadline| now >= deadline)
+            );
+            if due {
+                let DoubleTapState::Waiting(attempt) =
+                    std::mem::replace(&mut *gesture, DoubleTapState::Ready)
+                else {
+                    unreachable!("BUG: checked Waiting state");
+                };
                 let first_entry = self.first_entry.borrow_mut().take();
-                prepared = Some((details, first_entry));
+                prepared = Some((attempt.details, first_entry));
             }
         });
         if !completed {
