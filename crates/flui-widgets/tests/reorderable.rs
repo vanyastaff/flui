@@ -79,6 +79,8 @@ struct Log {
     unlabelled: std::cell::Cell<bool>,
     /// How many times the state of a row was made.
     made: std::cell::Cell<usize>,
+    /// How many times the model's `key(index)` closure was evaluated.
+    key_reads: std::cell::Cell<usize>,
 }
 
 /// The shelf: its model, what it recorded and whether the list is shown.
@@ -230,6 +232,7 @@ impl ViewState<ShelfList> for ShelfListState {
         // The keys read the model as it is now, not as it was built: a command
         // delivered before the next rebuild finds the row where the model has it.
         let keys = shelf.items.clone();
+        let key_reads = Rc::clone(&shelf.log);
         let model = self.items;
         let (fed, with_feedback) = (Rc::clone(&shelf.log), shelf.log.with_feedback.get());
         let (moved, previewed, selecting) = (
@@ -239,7 +242,10 @@ impl ViewState<ShelfList> for ShelfListState {
         );
         let list = ReorderableList::builder(
             count,
-            move |index| keys.peek(|items| items[index].clone()),
+            move |index| {
+                key_reads.key_reads.set(key_reads.key_reads.get() + 1);
+                keys.peek(|items| items[index].clone())
+            },
             move |item| {
                 selecting.built.borrow_mut().push(item.index());
                 let name = rows[item.index()].clone();
@@ -1295,4 +1301,33 @@ pub(crate) fn reduced_motion_moves_the_rows_at_once() {
 fn halfway(t: &mut Tester) {
     t.pump_for(Duration::from_millis(16));
     t.pump_for(Duration::from_millis(125));
+}
+
+/// Mounting and dragging in a 10,000-row `ReorderableList` evaluates keys only
+/// for the visible + cache band (`O(visible_band)`), matching a 100-row list
+/// instead of scanning `0..item_count` on every build and hover move.
+#[test]
+pub(crate) fn mounting_and_dragging_in_a_large_list_evaluates_only_visible_keys() {
+    let measure = |count: usize| -> usize {
+        let shelf = Shelf::numbered(count);
+        let mut t = shelf.show();
+        t.pump();
+        mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X)).release(&mut t);
+        t.settle();
+        assert_eq!(shelf.moves(), [(0, 2, ReorderCause::Drag)]);
+        let reads = shelf.log.key_reads.get();
+        t.finish();
+        reads
+    };
+
+    let reads_100 = measure(100);
+    let reads_10_000 = measure(10_000);
+    assert_eq!(
+        reads_10_000, reads_100,
+        "10,000-row list evaluated {reads_10_000} keys vs {reads_100} for 100 rows"
+    );
+    assert!(
+        reads_10_000 <= 1_500,
+        "mount + drag + drop + 250 ms slide evaluated {reads_10_000} keys (expected O(visible_band) <= 1_500)"
+    );
 }
