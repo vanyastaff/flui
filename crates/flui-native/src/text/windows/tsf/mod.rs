@@ -47,6 +47,7 @@
 )]
 
 mod document;
+mod handwriting;
 mod input_scope;
 #[cfg(test)]
 mod probe;
@@ -253,6 +254,7 @@ impl TextServices {
             let thread_manager: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
             let client_id = thread_manager.Activate()?;
+            let _ = handwriting::enable_shell_handwriting(&thread_manager);
             let empty = match thread_manager.CreateDocumentMgr() {
                 Ok(empty) => empty,
                 Err(error) => {
