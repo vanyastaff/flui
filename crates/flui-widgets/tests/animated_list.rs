@@ -538,3 +538,43 @@ pub(crate) fn a_panicking_item_drop_leaves_the_list_working() {
     close(top(&mut t, 4), 2.0 * ROW, 1e-9, "after the survivors");
     t.finish();
 }
+
+/// Mounting a 5 000-item resting `AnimatedList` registers only the shared
+/// placement clock + visible mounted rows (no per-item `DrivenController`,
+/// `CurvedAnimation`, status `Subscription` or off-screen `PlacementSlot`).
+#[test]
+pub(crate) fn mounting_a_large_resting_list_avoids_offscreen_controllers_and_slots() {
+    use flui_testing::heap::HeapCounts;
+
+    let mount_cost = |count: u32| -> HeapCounts {
+        let ids: Vec<u32> = (0..count).collect();
+        let fixture = Fixture::new(120.0);
+        let (counts, mut t) = HeapCounts::during(|| fixture.show(&ids));
+        // Verify removing a visible resting item still materializes its exit driver smoothly.
+        let mut without_first = ids;
+        without_first.remove(0);
+        fixture.replace(&mut t, &without_first);
+        t.pump_for(Duration::ZERO);
+        t.pump_for(ms(50));
+        within(
+            opacity(&mut t, 0),
+            0.2,
+            0.8,
+            "resting item fades out on leave",
+        );
+        t.finish();
+        counts
+    };
+
+    let small = mount_cost(100);
+    let large = mount_cost(5_000);
+    // 4 900 extra resting items need only their `Items` + `Entry` + `RosterSnapshot`
+    // entries (~4 allocations per item: Rc<T>, Rc<BuilderEntry>, plus Vec/HashMap growth),
+    // far below the ~11+ allocations per item that eager DrivenController + CurvedAnimation +
+    // PlacementSlot + Subscription + dismissed Cell previously took (> 55 000 extra allocs).
+    let extra_allocs = large.allocations.saturating_sub(small.allocations);
+    assert!(
+        extra_allocs < 16_000,
+        "resting off-screen items must not materialize controllers or slots: 100={small:?}, 5000={large:?} (extra={extra_allocs})"
+    );
+}

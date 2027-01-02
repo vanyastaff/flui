@@ -1,5 +1,7 @@
 //! [`Table`], [`TableRow`], and [`TableCell`] — grid layout over `RenderTable`.
 
+use std::rc::Rc;
+
 use flui_foundation::{TextDirection, ViewKey};
 use flui_objects::RenderTable;
 
@@ -26,7 +28,7 @@ use flui_view::{
 pub struct TableRow {
     decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
-    key: Option<Box<dyn ViewKey>>,
+    key: Option<Rc<dyn ViewKey>>,
 }
 
 impl std::fmt::Debug for TableRow {
@@ -66,7 +68,7 @@ impl TableRow {
             "TableRow::key takes a local key: a row is not an element, so a \
              GlobalKey has nothing to address here — key the cell instead",
         );
-        self.key = Some(Box::new(key));
+        self.key = Some(Rc::new(key));
         self
     }
 
@@ -80,7 +82,7 @@ impl TableRow {
     /// What the row carries besides its cells.
     pub(crate) fn into_key_and_decoration(
         self,
-    ) -> (Option<Box<dyn ViewKey>>, Option<DecorationGeometry>) {
+    ) -> (Option<Rc<dyn ViewKey>>, Option<DecorationGeometry>) {
         (self.key, self.decoration)
     }
 }
@@ -119,7 +121,7 @@ enum KeyPart {
     /// The key its owner carries. Compared with `key_eq`, never by hash: the
     /// reconciler treats hashes as buckets and disambiguates semantically,
     /// and so must this.
-    Keyed(Box<dyn ViewKey>),
+    Keyed(Rc<dyn ViewKey>),
     /// The owner's position among its keyless peers.
     Position(usize),
 }
@@ -228,12 +230,12 @@ impl StatelessView for KeyedCell {
 /// the left edge in LTR, the right edge in RTL.
 #[derive(Clone, Debug)]
 pub struct Table {
-    rows: Vec<TableRow>,
+    column_count: usize,
+    row_decorations: Rc<[Option<DecorationGeometry>]>,
     /// `rows`' cells in row-major order, each a `KeyedCell` carrying its row's
-    /// identity, held shared so the reconciler takes each one as it is.
-    /// Built once with the table rather than per visit, so a rebuild costs
-    /// no more cloning than the rows themselves already do.
-    cells: Vec<BoxedView>,
+    /// identity, held shared so cloning a `Table` is an `O(1)` refcount bump
+    /// and cell storage is not duplicated across `rows` and `cells`.
+    cells: Rc<[BoxedView]>,
     column_widths: Vec<(usize, TrackSize)>,
     default_column_width: TrackSize,
     default_vertical_alignment: TableCellVerticalAlignment,
@@ -248,9 +250,12 @@ impl Table {
     #[track_caller]
     pub fn new(rows: Vec<TableRow>) -> Self {
         let rows = square_up(rows);
+        let column_count = rows.first().map_or(0, |row| row.cells.len());
+        let (cells, row_decorations) = into_identified_cells_and_decorations(rows);
         Self {
-            cells: identified_cells(&rows, |_, cell| cell.clone()),
-            rows,
+            column_count,
+            row_decorations,
+            cells,
             column_widths: Vec::new(),
             default_column_width: TrackSize::Flex(1.0),
             default_vertical_alignment: TableCellVerticalAlignment::Top,
@@ -300,8 +305,7 @@ impl Table {
 
     /// How wide each column is: there are as many as the first row has cells.
     fn columns(&self) -> Vec<TrackSize> {
-        let count = self.rows.first().map_or(0, |row| row.cells.len());
-        let mut columns = vec![self.default_column_width.clone(); count];
+        let mut columns = vec![self.default_column_width.clone(); self.column_count];
         for (column, width) in &self.column_widths {
             if let Some(column) = columns.get_mut(*column) {
                 column.clone_from(width);
@@ -312,8 +316,10 @@ impl Table {
 
     /// The decoration of each row, in row order, in text that runs in `direction`.
     fn row_decorations(&self, direction: TextDirection) -> Vec<Option<BoxDecoration>> {
-        let resolved = |row: &TableRow| Some(row.decoration.as_ref()?.resolve_with(|| direction));
-        self.rows.iter().map(resolved).collect()
+        self.row_decorations
+            .iter()
+            .map(|dec| Some(dec.as_ref()?.resolve_with(|| direction)))
+            .collect()
     }
 }
 
@@ -368,6 +374,43 @@ pub(crate) fn square_up_to(columns: usize, mut rows: Vec<TableRow>) -> Vec<Table
     rows
 }
 
+/// Consumes `rows` into flat `KeyedCell`-wrapped cells and per-row decorations
+/// without retaining duplicate `Vec<BoxedView>` row vectors or cloning cells.
+fn into_identified_cells_and_decorations(
+    rows: Vec<TableRow>,
+) -> (Rc<[BoxedView]>, Rc<[Option<DecorationGeometry>]>) {
+    let total_cells = rows.len() * rows.first().map_or(0, |row| row.cells.len());
+    let mut unkeyed_ordinal = 0usize;
+    let mut cells = Vec::with_capacity(total_cells);
+    let mut decorations = Vec::with_capacity(rows.len());
+    for row in rows {
+        let row_part = if let Some(key) = row.key {
+            KeyPart::Keyed(key)
+        } else {
+            let ordinal = unkeyed_ordinal;
+            unkeyed_ordinal += 1;
+            KeyPart::Position(ordinal)
+        };
+        decorations.push(row.decoration);
+        for (column, cell) in row.cells.into_iter().enumerate() {
+            let cell_part = cell.key().map_or(KeyPart::Position(column), |key| {
+                KeyPart::Keyed(Rc::from(key.clone_key()))
+            });
+            cells.push(
+                KeyedCell::new(
+                    CellKey {
+                        row: row_part.clone(),
+                        cell: cell_part,
+                    },
+                    cell,
+                )
+                .boxed(),
+            );
+        }
+    }
+    (cells.into(), decorations.into())
+}
+
 /// The cells of `rows`, each under the identity it has in its table. `shown` answers the view of the
 /// cell in a column.
 pub(crate) fn identified_cells(
@@ -375,10 +418,10 @@ pub(crate) fn identified_cells(
     shown: impl Fn(usize, &BoxedView) -> BoxedView,
 ) -> Vec<BoxedView> {
     let mut unkeyed_ordinal = 0usize;
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(rows.len() * rows.first().map_or(0, |r| r.cells.len()));
     for row in rows {
         let row_part = if let Some(key) = &row.key {
-            KeyPart::Keyed(key.clone_key())
+            KeyPart::Keyed(Rc::clone(key))
         } else {
             let ordinal = unkeyed_ordinal;
             unkeyed_ordinal += 1;
@@ -390,7 +433,7 @@ pub(crate) fn identified_cells(
             // the identity it had before this wrapper existed. A keyless cell
             // is matched by column, as its position in the row.
             let cell_part = cell.key().map_or(KeyPart::Position(column), |key| {
-                KeyPart::Keyed(key.clone_key())
+                KeyPart::Keyed(Rc::from(key.clone_key()))
             });
             cells.push(
                 KeyedCell::new(
@@ -430,7 +473,7 @@ impl ConfiguredView for Table {
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        for cell in &self.cells {
+        for cell in &*self.cells {
             visitor(cell);
         }
     }
@@ -499,3 +542,50 @@ impl ParentDataView for TableCell {
 }
 
 impl_parent_data_view!(TableCell, site = site);
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::ValueKey;
+    use flui_testing::heap::HeapCounts;
+    use flui_view::prelude::StatelessView;
+    use flui_view::{BuildContext, IntoView, ViewExt};
+
+    use super::{Table, TableRow};
+    use crate::SizedBox;
+
+    #[derive(Clone, StatelessView)]
+    struct KeyedTestCell {
+        #[view(key)]
+        key: ValueKey<(u32, u32)>,
+    }
+
+    impl StatelessView for KeyedTestCell {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(10.0, 10.0)
+        }
+    }
+
+    #[test]
+    fn cloning_a_keyed_table_shares_cells_and_decorations_without_heap_allocations() {
+        let rows: Vec<TableRow> = (0..32_u32)
+            .map(|r| {
+                let cells = (0..6_u32)
+                    .map(|c| {
+                        KeyedTestCell {
+                            key: ValueKey::new((r, c)),
+                        }
+                        .boxed()
+                    })
+                    .collect();
+                TableRow::new(cells).key(ValueKey::new(r))
+            })
+            .collect();
+        let table = Table::new(rows);
+        let (counts, cloned) = HeapCounts::during(|| table.clone());
+        assert_eq!(
+            counts.allocations, 0,
+            "cloning a Table with shared cells and decorations must not allocate: {counts:?}"
+        );
+        assert_eq!(cloned.cells.len(), 32 * 6);
+    }
+}

@@ -84,7 +84,7 @@ type AnchorBuilder = Rc<dyn Fn(MenuHandle, &dyn BuildContext) -> BoxedView>;
 #[derive(Clone, StatefulView)]
 pub struct MenuAnchor {
     builder: AnchorBuilder,
-    entries: Rc<[MenuEntry]>,
+    entries: Rc<Vec<MenuEntry>>,
     style: Option<Rc<MenuStyle>>,
     offset: Offset<f64>,
     #[view(site)]
@@ -104,7 +104,7 @@ impl MenuAnchor {
     {
         Self {
             builder: Rc::new(move |menu, ctx| builder(menu, ctx).into_view().boxed()),
-            entries: Rc::from([]),
+            entries: Rc::new(Vec::new()),
             style: None,
             offset: Offset::ZERO,
             site: CreationSite::here(),
@@ -119,9 +119,7 @@ impl MenuAnchor {
     /// commands have is the earlier one's, with a warning for the other.
     #[must_use]
     pub fn item(mut self, entry: impl Into<MenuEntry>) -> Self {
-        let mut entries = self.entries.to_vec();
-        entries.push(entry.into());
-        self.entries = Rc::from(entries);
+        Rc::make_mut(&mut self.entries).push(entry.into());
         self
     }
 
@@ -308,5 +306,26 @@ impl ViewState<MenuAnchor> for MenuAnchorState {
                 keys.shared_shortcut(activator.clone(), item.shared_intent())
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuAnchor;
+    use crate::SizedBox;
+    use crate::interaction::MenuEntry;
+
+    #[test]
+    fn menu_anchor_item_grows_in_place_and_preserves_cow_clones() {
+        let base = MenuAnchor::new(|_menu, _ctx| SizedBox::shrink())
+            .item(MenuEntry::separator())
+            .item(MenuEntry::separator());
+        assert_eq!(base.entries.len(), 2);
+
+        // Cloning shares the buffer; extending one branch leaves the clone untouched.
+        let snapshot = base.clone();
+        let extended = base.item(MenuEntry::separator());
+        assert_eq!(snapshot.entries.len(), 2);
+        assert_eq!(extended.entries.len(), 3);
     }
 }
