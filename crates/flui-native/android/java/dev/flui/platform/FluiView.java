@@ -26,14 +26,17 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
+import android.util.SparseArray;
 import android.view.DragEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewStructure;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
+import android.view.autofill.AutofillValue;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
@@ -80,6 +83,8 @@ public final class FluiView extends View {
     static native void nativeImeCursorUpdates(long handle, int mode);
 
     static native void nativeImeEditCommand(long handle, int command);
+    /** The system fills the field {@code field} with {@code text}. */
+    static native void nativeAutofill(long handle, int field, String text);
 
     /** A setting FLUI reads that no configuration change reports has changed. */
     static native void nativeSettingsChanged(long handle);
@@ -203,6 +208,8 @@ public final class FluiView extends View {
      * thread, while {@link #observing}.
      */
     private final AccessibilityManager.AccessibilityStateChangeListener services;
+    /** The fields the system may fill; {@code null} before API 26. */
+    private final FluiAutofill autofill;
 
     private FluiView(Activity activity, long handle) {
         super(activity);
@@ -215,6 +222,9 @@ public final class FluiView extends View {
         setBackgroundColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 26) {
             Api26.noFocusHighlight(this);
+            autofill = new FluiAutofill(this, activity);
+        } else {
+            autofill = null;
         }
         if (Build.VERSION.SDK_INT >= 30) {
             FluiKeyboardMotion.install(this);
@@ -1131,6 +1141,35 @@ public final class FluiView extends View {
             }
         }
         return at;
+    }
+
+    // ----------------------------------------------------------- autofill
+
+    /** The fields the system may fill, which the native side posts to. */
+    public FluiAutofill autofill() {
+        return autofill;
+    }
+
+    @Override
+    public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {
+        if (autofill == null || autofill.isEmpty()) {
+            super.onProvideAutofillVirtualStructure(structure, flags);
+        } else {
+            autofill.provide(structure);
+        }
+    }
+
+    @Override
+    public void autofill(SparseArray<AutofillValue> values) {
+        if (autofill != null) {
+            autofill.fill(values);
+        }
+    }
+
+    @Override
+    public boolean isVisibleToUserForAutofill(int virtualId) {
+        return autofill == null || autofill.isEmpty()
+                ? super.isVisibleToUserForAutofill(virtualId) : autofill.isShown(virtualId);
     }
 
     // ------------------------------------------------------- accessibility

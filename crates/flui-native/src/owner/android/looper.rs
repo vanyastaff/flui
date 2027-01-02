@@ -1267,8 +1267,10 @@ impl host::Loop for AndroidLoop {
                 continue;
             }
             let window = self.window.borrow().clone();
-            if let Some(ref w) = window {
-                self.java_view.set_scale(w.scale());
+            if let Some(ref w) = window
+                && self.java_view.set_scale(w.scale())
+            {
+                self.java_view.input_method().scale_changed(&**w);
             }
             self.deliver_view_events();
             self.deliver_host_entries();

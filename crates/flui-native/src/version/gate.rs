@@ -705,6 +705,16 @@ pub(crate) mod android {
         const SINCE: u64 = 33;
     }
 
+    /// `AutofillManager` and a view's `onProvideAutofillVirtualStructure` (API 26, ADR-0647).
+    /// Without them the system fills nothing.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct VirtualAutofill;
+
+    impl Gate for VirtualAutofill {
+        type Version = AndroidApi;
+        const SINCE: u64 = 26;
+    }
+
     /// `InputMethodManager.startStylusHandwriting` (API 33). Without it a focused field does not
     /// offer stylus handwriting and a pen press is only a pointer press.
     #[derive(Debug, Clone, Copy)]
@@ -931,6 +941,12 @@ mod tests {
             "VibrationTouchUsage",
             api(32),
             api(33),
+            unknown,
+        ));
+        failures.extend(row::<super::android::VirtualAutofill>(
+            "VirtualAutofill",
+            api(25),
+            api(26),
             unknown,
         ));
         failures.extend(row::<StylusHandwriting>(
